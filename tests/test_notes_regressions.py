@@ -1127,6 +1127,39 @@ class NotesRegressionTests(unittest.TestCase):
         self.assertEqual(sum(summary['local_counts'].values()), 0)
         self.assertTrue(summary['all_known_media_complete'])
 
+    def test_summary_reports_completed_files_changed_outside_latest_scan(self):
+        ledger = self.new_ledger('summary-changed-outside-scan')
+        _identity, old_key, _attempt, completion = self.complete_media(
+            ledger, PHOTO, 'summary-changed-outside-scan-old')
+        old_target = (Path(completion['data']['destination']) /
+                      completion['data']['target_file']['name'])
+        self.observe_post(
+            ledger, 'summary-changed-outside-scan-new', [], no_media=True)
+        old_target.unlink()
+
+        reopened = self.reopen(ledger)
+        summary = reopened.summary()
+        self.assertEqual(sum(summary['status_counts'].values()), 0)
+        self.assertEqual(sum(summary['local_counts'].values()), 0)
+        self.assertIn('COMPLETED_FILES_CHANGED', summary['dispatch_blockers'])
+        self.assertFalse(summary['all_known_media_complete'])
+        row = next(item for item in summary['media']
+                   if item['media_key'] == old_key)
+        self.assertEqual((row['status'], row['local_files']),
+                         ('COMPLETED', notes.LOCAL_CHANGED))
+
+        identity = notes.media_identity(
+            kind=PHOTO, visual_key='summary-changed-outside-scan-target')
+        _post, post_key_value = self.observe_post(
+            ledger, 'summary-changed-outside-scan-target', [identity])
+        target_key = self.media_key(ledger, post_key_value, identity)
+        before = self.event_bytes(ledger.records)
+        with self.assertRaisesRegex(
+                notes.NotesError, 'COMPLETED_FILES_CHANGED_NO_REDOWNLOAD'):
+            ledger.records.intent(
+                session_id=ledger.session, media_key_value=target_key)
+        self.assertEqual(self.event_bytes(ledger.records), before)
+
     def test_summary_blocks_unknown_attempt_outside_latest_scan(self):
         ledger = self.new_ledger('summary-unknown-outside-scan')
         identity = notes.media_identity(

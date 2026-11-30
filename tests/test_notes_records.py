@@ -1485,7 +1485,9 @@ class NotesRecordsTests(unittest.TestCase):
                 self.assertNotIn('Traceback', output.getvalue())
 
     def test_cli_known_errors_remain_refused(self):
-        for raised in (OSError('synthetic'), subprocess.SubprocessError('synthetic')):
+        for raised in (notes.NotesError('SYNTHETIC_BUSINESS_REFUSAL'),
+                       notes_evidence.NotesEvidenceError(
+                           'SYNTHETIC_EVIDENCE_REFUSAL')):
             with self.subTest(error_type=type(raised).__name__):
                 output = io.StringIO()
                 with mock.patch.object(
@@ -1725,10 +1727,10 @@ class NotesListKeyIsolationTests(unittest.TestCase):
                                     notes, '_open_lock',
                                     side_effect=AssertionError('unexpected lock')):
                                 with mock.patch.object(
-                                        notes.subprocess, 'run',
+                                        subprocess, 'run',
                                         side_effect=AssertionError('unexpected subprocess')):
                                     with mock.patch.object(
-                                            notes.subprocess, 'Popen',
+                                            subprocess, 'Popen',
                                             side_effect=AssertionError('unexpected subprocess')):
                                         code, stdout = self.run_main(
                                             'list-key', '--visual-key', 'no-ledger')

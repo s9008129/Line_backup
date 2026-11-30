@@ -277,7 +277,7 @@ chooser 可能延遲出現。只有視窗／process、來源 viewer 與 attempt 
 
 `dispatch_authorized=false` 不是 GUI grant；它只說明 CLI 沒有授予操作權限。退出碼 70 更不是可重試的業務拒絕。
 
-目前實作仍有一項待修落差：部分 `OSError`／`SubprocessError`（例如檔案系統或子程序失敗）可能也被包成退出碼 4。若輸出沒有指出明確的已列業務拒絕，請按未預期錯誤停止並交給維護者，不要因為看到 4 就重試。
+`OSError`／`SubprocessError`（例如檔案系統或子程序失敗）若直接逸到 CLI 最外層，會以退出碼 70 結束；只有內層已轉成明確的已列業務錯誤時才可能仍是 4。若輸出沒有指出明確的已列業務拒絕，請按未預期錯誤停止並交給維護者，不要因為看到 4 就重試。
 
 `evidence-audit` 若回報 `integrity_ok=false`，會以 exit 4 結束並設定 `business_projection_omitted=true`，不能使用它的局部業務結果。`notes_capture` 是保存 child 命令輸出的 wrapper，不是 GUI 授權；capture 自身失敗通常是 70，child 正常結束時則保留 child 的退出碼。
 

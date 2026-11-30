@@ -83,6 +83,10 @@ class NotesLockTests(unittest.TestCase):
             code = notes.main([str(value) for value in args])
         return code, json.loads(output.getvalue())
 
+    def event_bytes(self):
+        return {path.name: path.read_bytes()
+                for path in (self.records.records / 'events').iterdir()}
+
     def run_cli(self, *args):
         environment = dict(os.environ)
         environment['PYTHONPATH'] = os.pathsep.join(
@@ -232,9 +236,9 @@ class NotesLockTests(unittest.TestCase):
         with mock.patch.object(notes, '_open_lock', side_effect=error):
             code, payload = self.run_main(
                 'lists', '--collection', self.collection_path)
-        self.assertEqual(code, 4)
-        self.assertEqual(payload['status'], 'REFUSED')
-        self.assertNotEqual(payload['reason'], 'NOTES_LOCK_BUSY')
+        self.assertEqual(code, 70)
+        self.assertEqual(payload['status'], 'INTERNAL_ERROR')
+        self.assertEqual(payload['reason'], 'UNEXPECTED_EXCEPTION')
         self.assertNotIn('retry_safe', payload)
         self.assertFalse(payload['dispatch_authorized'])
 
@@ -254,9 +258,47 @@ class NotesLockTests(unittest.TestCase):
         with mock.patch.object(notes.fcntl, 'flock', side_effect=error):
             code, payload = self.run_main(
                 'lists', '--collection', self.collection_path)
+        self.assertEqual(code, 70)
+        self.assertEqual(payload['status'], 'INTERNAL_ERROR')
+        self.assertEqual(payload['reason'], 'UNEXPECTED_EXCEPTION')
+        self.assertNotIn('retry_safe', payload)
+        self.assertFalse(payload['dispatch_authorized'])
+
+    def test_subprocess_timeout_is_internal_error(self):
+        error = subprocess.TimeoutExpired(cmd='synthetic-child', timeout=1)
+        with mock.patch.object(notes.NotesCollection, 'lists',
+                               side_effect=error):
+            code, payload = self.run_main(
+                'lists', '--collection', self.collection_path)
+        self.assertEqual(code, 70)
+        self.assertEqual(payload['status'], 'INTERNAL_ERROR')
+        self.assertEqual(payload['reason'], 'UNEXPECTED_EXCEPTION')
+        self.assertNotIn('retry_safe', payload)
+        self.assertFalse(payload['dispatch_authorized'])
+
+    def test_raw_oserror_at_cli_boundary_does_not_dispatch_or_write(self):
+        before = self.event_bytes()
+        error = OSError(errno.EIO, 'synthetic summary failure')
+        with mock.patch.object(notes.NotesRecords, 'summary',
+                               side_effect=error):
+            code, payload = self.run_main(
+                'summary', '--records-root', self.records.records)
+        self.assertEqual(code, 70)
+        self.assertEqual(payload['status'], 'INTERNAL_ERROR')
+        self.assertEqual(payload['reason'], 'UNEXPECTED_EXCEPTION')
+        self.assertNotIn('retry_safe', payload)
+        self.assertFalse(payload['dispatch_authorized'])
+        self.assertEqual(self.event_bytes(), before)
+
+    def test_domain_refusal_remains_business_exit_4(self):
+        error = notes.NotesError('SYNTHETIC_BUSINESS_REFUSAL')
+        with mock.patch.object(notes.NotesCollection, 'lists',
+                               side_effect=error):
+            code, payload = self.run_main(
+                'lists', '--collection', self.collection_path)
         self.assertEqual(code, 4)
         self.assertEqual(payload['status'], 'REFUSED')
-        self.assertEqual(payload['reason'], str(error))
+        self.assertEqual(payload['reason'], 'SYNTHETIC_BUSINESS_REFUSAL')
         self.assertNotIn('retry_safe', payload)
         self.assertFalse(payload['dispatch_authorized'])
 

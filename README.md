@@ -117,7 +117,7 @@ Line_backup/
 - 相簿流程曾有一次特定 macOS Computer Use Session 的實機操作紀錄（`OBSERVED`）：4 本相簿、141 張照片，涵蓋重新觀察 popup、座標映射、chooser、命名與完成紀錄。這是特定 Session 的觀察事實，不是獨立 E2E 驗收；也不代表所有 macOS、縮放、多螢幕或模型環境都已通過。
 - 相簿的跨 Session 恢復、名稱校正與跨模型遵循率仍未普遍驗證；未實際執行的情境維持 `NOT_RUN`。
 - 記事本已有個別照片與小型照片列表的完成紀錄，但完整列表 GUI E2E、影片、混合照片／影片附件、即時 chooser、跨 Session 接續與恢復仍為 `NOT_RUN`，不能宣稱整體功能已全面通過。
-- 已知實作落差仍待程式修正：記事本精確 restart 的 active candidate 若單檔消失、但上層版本目錄仍在，目前可能被投影成 `LOCAL_MISSING`；部分系統／子程序錯誤也可能回傳退出碼 4。遇到這類情況先停止、保留證據，不要重試或宣稱全部完成；詳見[記事本 Skill 說明](docs/Skill說明_LINE記事本備份.md)。
+- 記事本精確 restart 的 active candidate 若上層版本目錄仍在、單檔消失，會投影成 `LOCAL_CHANGED`。`OSError`／`SubprocessError` 只有被內層轉成已列業務錯誤時才是退出碼 4；直接逸到 CLI 最外層的檔案系統或子程序錯誤是退出碼 70。遇到未列出的錯誤先停止、保留證據，不要重試或宣稱全部完成；詳見[記事本 Skill 說明](docs/Skill說明_LINE記事本備份.md)。
 - 本專案不提供 OS sandbox、網路隔離或「恰好一次」的作業系統級點擊稽核；文件與工具邊界不能被說成平台層強制保證。
 
 ## 文件導覽

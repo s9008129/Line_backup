@@ -16,7 +16,6 @@ import os
 from pathlib import Path
 import re
 import stat
-import subprocess
 import sys
 import time
 import uuid
@@ -6199,8 +6198,10 @@ class NotesRecords:
                 blockers.append('RESTART_SCOPE_ATTEMPT_UNRESOLVED')
         if self._pending_publish_plans():
             blockers.append('PENDING_NAMING')
+        # The intent gate checks availability for all known media, not just
+        # the current scan scope, so the blocker must share that scope.
         if any(row['local_files'] == LOCAL_CHANGED
-               for row in scoped_media_rows):
+               for row in media_rows):
             blockers.append('COMPLETED_FILES_CHANGED')
         post_detail_pending = any(row['state'] == 'DETAIL_PENDING'
                                   for row in post_rows)
@@ -8511,8 +8512,7 @@ def main(argv=None):
                          ensure_ascii=False, separators=(',', ':')))
         return 4
     except (NotesError, NotesEvidenceError, DailyError,
-            NotesMediaVerificationError, OSError,
-            subprocess.SubprocessError) as exc:
+            NotesMediaVerificationError) as exc:
         payload = dict(status='REFUSED', reason=str(exc),
                        dispatch_authorized=False)
         if args.command == 'reattest' and args.action == 'preview':
