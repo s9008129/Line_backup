@@ -22,7 +22,7 @@ PYTHONPATH=src /usr/bin/python3 -B -m line_backup_batch.notes evidence-pack \
   --list-key "$LIST_KEY"
 ```
 
-`--asset` 可重複，同一 role 也可出現多次；role 限 `screenshot`、`ax`、`input_receipt`、`command_stdout`、`command_stderr`、`observation`。statement 與畫面／AX 不可空；`command_stdout`／`command_stderr` 可為零 bytes。貼文層另加 `--post-key "$POST_KEY"`；媒體層再加 `--media-key "$MEDIA_KEY"` 及適用的 `--attempt-id "$ATTEMPT_ID"`／`--scan-id "$SCAN_ID"`。Owner 不需要提供 JSON、UUID、key、路徑或 hash。
+`--asset` 可重複，同一 role 也可出現多次；role 限 `screenshot`、`ax`、`input_receipt`、`command_stdout`、`command_stderr`、`observation` 六項封閉集合，禁止自創 role；無對應 role 的歷史參考素材（例如歷史 identity 對照或帳本事件摘錄）只寫入 statement 文字或私有參考路徑，不得作為 `--asset`，也不得繞過 `evidence-pack` 手寫 `bundle.json`。statement 與畫面／AX 不可空；`command_stdout`／`command_stderr` 可為零 bytes。貼文層另加 `--post-key "$POST_KEY"`；媒體層再加 `--media-key "$MEDIA_KEY"` 及適用的 `--attempt-id "$ATTEMPT_ID"`／`--scan-id "$SCAN_ID"`。Owner 不需要提供 JSON、UUID、key、路徑或 hash。
 
 ## 路徑與前置條件
 
@@ -205,7 +205,7 @@ nodeRepl.write(JSON.stringify(receipt, null, 2));
 
 錯誤 raw 保存完整 `message`、原型可讀的 `name`、原型可讀的 `code` 原型別，以及可忠實序列化的字串自有欄位（含 non-enumerable 欄位）。不使用 `instanceof Error` 判斷跨 realm 錯誤。若偵測到 Symbol 自有欄位，不把 Symbol key 或值轉成替代字串；保留其他可讀欄位與數值 `code`，並以 `field_gaps` 明列未捕獲數及標示 fields/raw 不完整。循環值、accessor、`undefined`、函式、Symbol、BigInt、非有限數字或非純資料物件若無法無損 JSON 保存，raw 標為不完整；diagnostic 只存可序列化的錯誤摘要與缺口。若 diagnostic 自己也無法落地，回傳明確 `complete=false`，不宣稱 raw 完整。
 
-把 raw 檔與 diagnostic 檔分別加入 evidence bundle 的 `input_receipt` 與適用的 `observation` asset，並記各自路徑、bytes、SHA-256、寫入及讀回狀態。input receipt 只記錄保存的呼叫參數與 CUA 回傳；它不是 OS event trace，也不證明事件命中或 App 接受。
+把 request 檔與 raw 檔同以 `--asset input_receipt` 加入 evidence bundle，diagnostic 檔以適用的 `--asset observation` 加入，並記各自路徑、bytes、SHA-256、寫入及讀回狀態；不得為這三檔自創 role。input receipt 只記錄保存的呼叫參數與 CUA 回傳；它不是 OS event trace，也不證明事件命中或 App 接受。
 
 `CUA_RAW_OBSERVATION_INCOMPLETE` 是本地保存 gate，不是 CUA 沒有回傳或不支援該 API；依 `blockers`、`stages` 與部分 asset 判斷是缺值、型別、權限、碰撞或讀回問題。沒有新 bytes 時不要重作 GUI 輸入或猜測補值；若回傳 `regions` 等未實測形狀，保留可保存的部分與 `UNSUPPORTED_REGIONS`，交回精確範圍決策。
 
@@ -1343,5 +1343,6 @@ finish_coverage:
 - 主視窗截圖／AX 未涵蓋獨立 popup 或 chooser 時，控制可見性記 `UNKNOWN`；只有充分涵蓋的來源才可記 `NOT_OBSERVED`。不要猜全域座標或改用相簿流程。
 - 同一「下載完畢」提示在截圖可見但 AX 不含時，只記截圖來源與當次範圍，不把 AX 記成看見；反之亦然。瞬態時間／涵蓋範圍不可得就寫 `UNKNOWN`，不為取得提示重新下載。
 - input 原始成功／錯誤只證明工具回傳，不是 App 接受；chooser 只證明階段性回應，不是下載完成；終結訊號不等於檔案驗證；completion 也不等於外部副本或服務端原始位元相同。
+- 撰寫 statement（含 Pre-Bind、貼文細盤與恢復摘要）而同時引用當次觀察與帳本歷史時，須分列 `CUA_VISIBLE`、`LEDGER_SNAPSHOT`、`NOT_OBSERVED`（見 [候選帳本展開（唯讀）](download-and-ledger.md#候選帳本展開唯讀)）；只把當次已落地截圖／AX 直接可見的欄位列入 `CUA_VISIBLE`，不得把帳本快照的日期、數量或身分寫成當次可見。
 - `intent` 已保存但沒有 outcome 時，第一筆真實結果用 `outcome`（可為 `UNKNOWN`）；只有已有 `outcome=UNKNOWN` 才用 `reconcile`。仍不明時，只有同一媒體符合 Skill 的安全隔離條件，才可先追加隔離事件保留舊 attempt；隔離零消耗；只在普通 intent 總額未滿三筆且 v5 未使用時，完成隔離後才開始的新完整掃描與細盤，再由一次 v5 intent append 建立新空白補下載。額度已用盡仍可隔離保留原結果，但不得新建 v5。其他情況不得 verify、建立新 attempt、重下或派下一項。
 - 本範本與填入內容都不是 GUI 授權、實機結果、E2E PASS 或獨立驗收。相關案例見 [證據判定案例](evidence-decision-cases.md)。

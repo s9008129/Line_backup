@@ -340,6 +340,118 @@ class NotesUnknownRecoveryTests(unittest.TestCase):
         self.assertEqual(records.summary()['expected_tip'],
                          notes._event_ref(records.events[-1]))
 
+    def test_new_session_needs_post_isolation_scan_and_detail_before_v5(self):
+        fixture = self.prepare_isolated_s2('post-isolation-new-session')
+        ledger = fixture['ledger']
+        records = ledger.records
+        media_key_value = fixture['attempt']['media_key']
+        self.assertEqual(
+            self.media_row(records.summary(), media_key_value)['attempt_phase'],
+            'REDOWNLOAD_REQUIRED')
+        self.assertEqual(
+            sum(event['kind'] == 'intent' and
+                event['data']['schema'] == notes.INTENT_V5_SCHEMA
+                for event in records.events), 0)
+
+        session = 'post-isolation-new-session-s3'
+        self.bind_session(records, fixture, session, session)
+        self.assertEqual(
+            self.media_row(records.summary(), media_key_value)['attempt_phase'],
+            'RECOVERY_SCAN_REQUIRED')
+        before = self.helper.event_bytes(records)
+        tip = records.summary()['expected_tip']
+        with self.assertRaisesRegex(notes.NotesError,
+                                    '^POST_ISOLATION_SCAN_REQUIRED$'):
+            records.intent(session_id=session, media_key_value=media_key_value)
+        self.assertEqual((self.helper.event_bytes(records),
+                          records.summary()['expected_tip']), (before, tip))
+
+        list_key_value = ledger.summary['list_key']
+        post_key_value = notes.post_key(list_key_value,
+                                        fixture['post_identity'])
+        scan = records.scan(
+            session_id=session, action='START',
+            evidence=ledger.evidence(list_key=list_key_value))
+        records.page(
+            session_id=session,
+            scan_id=scan['scan_id'],
+            page_index=0,
+            posts=[dict(identity=fixture['post_identity'],
+                        date_summary='synthetic')],
+            top_reached=True,
+            bottom_reached=True,
+            overlap_keys=[],
+            evidence=ledger.evidence(
+                list_key=list_key_value, scan_id=scan['scan_id']),
+        )
+        records.scan(
+            session_id=session, action='FINISH',
+            scan_id=scan['scan_id'],
+            evidence=ledger.evidence(
+                list_key=list_key_value, scan_id=scan['scan_id']))
+        evidence = ledger.evidence(list_key=list_key_value,
+                                   post_key=post_key_value,
+                                   scan_id=scan['scan_id'])
+        before = self.helper.event_bytes(records)
+        tip = records.summary()['expected_tip']
+        with self.assertRaisesRegex(notes.NotesError,
+                                    '^POST_DETAIL_SCAN_BINDING_REQUIRED$'):
+            records.record_media(
+                session_id=session,
+                post_key_value=post_key_value,
+                items=[dict(identity=identity)
+                       for identity in fixture['identities']],
+                missing=[],
+                scan_id=scan['scan_id'],
+                evidence=evidence,
+            )
+        self.assertEqual((self.helper.event_bytes(records),
+                          records.summary()['expected_tip']), (before, tip))
+
+        records.record_post(
+            session_id=session,
+            post_key_value=post_key_value,
+            date_summary='synthetic',
+            media_count=len(fixture['identities']),
+            text_sha256=None,
+            no_media=False,
+            evidence=evidence,
+        )
+        records.record_media(
+            session_id=session,
+            post_key_value=post_key_value,
+            items=[dict(identity=identity)
+                   for identity in fixture['identities']],
+            missing=[],
+            scan_id=scan['scan_id'],
+            evidence=evidence,
+        )
+        self.assertEqual(
+            self.media_row(records.summary(), media_key_value)['attempt_phase'],
+            'REDOWNLOAD_REQUIRED')
+
+        before = self.helper.event_bytes(records)
+        v5 = records.intent(session_id=session,
+                            media_key_value=media_key_value)
+        self.assertEqual(v5['schema'], notes.INTENT_V5_SCHEMA)
+        self.assertEqual(v5['recovery_of'], fixture['attempt']['attempt_id'])
+        self.assertEqual(v5['isolation_ref'],
+                         notes._event_ref(fixture['isolation']))
+        self.assertEqual(v5['redownload_budget'], 'CONSUMED')
+        after = self.helper.event_bytes(records)
+        self.assertEqual({path: after[path] for path in before}, before)
+        old_outcome = next(
+            event for event in records.events
+            if event['kind'] == 'outcome' and
+            event['data']['attempt_id'] == fixture['attempt']['attempt_id'])
+        self.assertEqual(old_outcome['data']['outcome'], 'UNKNOWN')
+        self.assertEqual(
+            sum(event['kind'] == 'intent' and
+                event['data']['schema'] == notes.INTENT_V5_SCHEMA
+                for event in records.events), 1)
+        self.assertEqual(records.summary()['expected_tip'],
+                         notes._event_ref(records.events[-1]))
+
     def test_contract_redownload_completes_once_and_reopens(self):
         fixture = self.prepare_isolated_s2('redownload-complete')
         records = fixture['ledger'].records
