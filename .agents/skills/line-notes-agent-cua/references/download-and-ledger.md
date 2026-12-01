@@ -283,7 +283,9 @@ PYTHONPATH=src /usr/bin/python3 -B -m line_backup_batch.notes \
 
 ### 候選帳本展開（唯讀）
 
-`lists` 每一列已是 `summary()` 的完整投影，含 `identity`、`scan_coverage`、`unresolved_attempts`、`dispatch_blockers` 與每篇 `posts` 的 `source_order`／`date_summary`／`media_count`／`state`／`identity`；不需對 N 份各跑一次 `summary`，也不得用只留少數頂層欄位的 wrapper 丟掉 `posts`／`identity` 再比對，亦不得撰寫只保留 `display_name == 畫面標題` 的過濾器（例如得到 `matches: []` 後即停止）。名稱只是線索；仍須展開全部 N 份候選的 `identity` 與 `posts` 錨點交叉核對。以 receipt 回傳的 `receipt_dir` 讀取 `stdout.bin`，不自行猜路徑；`status=COMPLETE` 才可展開。以下腳本只讀 JSON、不寫入，空 `lists`、空 `posts`、`active_hint=null`、`identity=null` 均照實輸出：
+`lists` 每一列已是 `summary()` 的完整投影，含 `identity`、`scan_coverage`、`unresolved_attempts`、`dispatch_blockers` 與每篇 `posts` 的 `source_order`／`date_summary`／`media_count`／`state`／`identity`；不需對 N 份各跑一次 `summary`，也不得用只留少數頂層欄位的 wrapper 丟掉 `posts`／`identity` 再比對，亦不得撰寫只保留 `display_name == 畫面標題` 的過濾器（例如得到 `matches: []` 後即停止）。名稱只是線索；仍須展開全部 N 份候選的 `identity` 與 `posts` 錨點交叉核對。以 receipt 回傳的 `receipt_dir` 讀取 `stdout.bin`，不自行猜路徑；`status=COMPLETE` 才可展開。以下腳本只讀 JSON、不寫入，空 `lists`、空 `posts`、`active_hint=null`、`identity=null` 均照實輸出。
+
+**來源分離。** 以下腳本輸出的候選與各 `post` 欄位（含 `date_summary`、`media_count`、`state`、`identity`）均為 `LEDGER_SNAPSHOT`，不是當次 GUI 觀察。候選核對時另列 `CUA_VISIBLE`（只放當次已落地截圖／AX 直接可見的欄位）與 `NOT_OBSERVED`（畫面外日期、完整媒體數等）；不得把帳本日期／數量寫成當次可見。多訊號已足以唯一匹配時，不必只為補齊歷史欄位增加操作；身分證據仍不足時，依既有入口／導覽規則取得必要新觀察，舊原件不改寫。
 
 ```sh
 CAPTURE_PARENT="$TASK_PRIVATE_DIR/captures"
@@ -342,6 +344,7 @@ else:
     print('active_hint: unregistered raw=%s' % compact(hint))
 
 print('candidate_count=%d' % len(rows))
+print('candidate_source=LEDGER_SNAPSHOT')
 for index, row in enumerate(rows, 1):
     posts = row.get('posts') or []
     attempts = row.get('unresolved_attempts') or []
