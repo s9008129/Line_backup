@@ -181,7 +181,7 @@
 
 1. 若觀察能力可用，保存當次 AX／截圖、app／window 綁定與錯誤原件；先不輸入。
 2. 若前景有效、來源仍可證明是同一指定列表所屬聊天、輸入通道可用，且 Notes 控制在當次可唯一辨識與定位，可用該控制導覽一次。`PARTIAL_AX_ONLY` 不算輸入通道可用；AX 缺失時，視覺路徑另需可送出的 pointer 通道，且必須有足夠的視覺歸屬、控制區域與座標映射；不得搜尋或選擇其他聊天室。
-3. 若輸入通道失效，只使用當次 CUA 工具文件支援的唯讀 app／window 列舉與 handle 重新取得；只可呼叫文件明載的形狀，未記載的參數形狀（例如 `getApp({windowId})`）不得試探。這是 CUA reacquire；不等同 notes `bind`，也不證明輸入能力已恢復。`osascript`／System Events／外部 CGWindow 查詢不是 CUA reacquire，不得作為前景／handle 恢復或座標輸入依據，只能標為非 CUA OS 唯讀診斷。
+3. 若輸入通道失效，只使用當次 CUA 工具文件支援的唯讀 app／window 列舉與 handle 重新取得；只可呼叫文件明載的形狀，未記載的參數形狀（例如 `getApp({windowId})`）不得試探。這是 CUA reacquire；不等同 notes `bind`，也不證明輸入能力已恢復。`osascript`／System Events／外部 CGWindow 查詢不是 CUA reacquire，不得作為前景／handle 恢復或座標輸入依據，只能標為非 CUA OS 唯讀診斷。若舊 handle 回報 `Computer Use is not active` 並要求 `get_app_state`，不要重送原失敗 input，也不要猜未文檔化的 `get_app_state` 參數。先依當次 API 文件以 `cua.getApp('jp.naver.line.mac')` 重取同一已授權 LINE（文件 API 改變時以當次文件為準），再以 `captureAndPersist` 取得 fresh 原件並序列讀回 summary，重核前景、入口與原 scan 後才按原 Session 接續。`getApp` 失敗或通道撤除仍停止並保留現場，不重置交易、不自動核准未知權限；成功也不構成 GUI grant，也不擴張播放或下載邊界。
 4. 每一步後重新觀察 app／window、前景、頁面角色、觀察及輸入能力。只有新證據顯示輸入能力恢復，才可考慮下一步；重新映射後才可定位控制。
 5. 沒有新證據不重試。同根因最多三次有證據嘗試；連續兩次沒有新資訊即停止。連續 `-10005 noWindowsAvailable` 下輪換截圖像素／螢幕點／視窗相對座標空間不計新方法或新證據，也不是映射修正；兩次無新資訊即停並依步驟 6 進 `HANDOFF_REQUIRED`。不得用換 API、全螢幕切換、測試按鍵、舊座標或反覆 reset 繞過失效通道。
 6. 若當次 CUA 工具文件支援的唯讀 app/window 列舉與 handle reacquire 取得同一已授權列表，並以當次證據核對身分與有效前景，則恢復操作；無法安全取得時進入 `HANDOFF_REQUIRED`，停止 GUI 輸入並回報具體全域阻塞。重新取得同一授權前景後仍須重新核對入口，再從既有入口接續。
