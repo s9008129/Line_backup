@@ -862,6 +862,101 @@ class NotesRecordsTests(unittest.TestCase):
                     for event in records.events
                     if event['data'].get('attempt_id') == attempt['attempt_id']))
 
+    def test_media_implicit_disappearance_is_zero_write_and_reuses_original_keys(self):
+        first = notes.media_identity(
+            kind=PHOTO, visual_key='5c364 original media 1')
+        second = notes.media_identity(
+            kind=PHOTO, visual_key='5c364 original media 2')
+        post, post_key_value, _ = self.observe_post(
+            self.records, self.summary['list_key'], 'post-5c364-guard',
+            [first, second])
+        original_keys = [
+            self.media_key(self.records, post_key_value, first),
+            self.media_key(self.records, post_key_value, second),
+        ]
+
+        scan = self.records.scan(
+            session_id=self.session, action='START',
+            evidence=self.make_evidence(list_key=self.summary['list_key']))
+        scan_evidence = self.make_evidence(
+            list_key=self.summary['list_key'], scan_id=scan['scan_id'])
+        self.records.page(
+            session_id=self.session, scan_id=scan['scan_id'], page_index=0,
+            posts=[dict(identity=post, date_summary='2026-10-31')],
+            top_reached=True, bottom_reached=True, overlap_keys=[],
+            evidence=scan_evidence)
+        self.records.scan(
+            session_id=self.session, action='FINISH',
+            scan_id=scan['scan_id'], evidence=scan_evidence)
+        post_evidence = self.make_evidence(
+            list_key=self.summary['list_key'], post_key=post_key_value,
+            scan_id=scan['scan_id'])
+        self.records.record_post(
+            session_id=self.session, post_key_value=post_key_value,
+            date_summary='2026-10-31', media_count=2, text_sha256=None,
+            evidence=post_evidence, no_media=False)
+
+        before_events = self.event_bytes()
+        before_files = {
+            path.relative_to(self.records.records).as_posix(): path.read_bytes()
+            for path in self.records.records.rglob('*') if path.is_file()
+        }
+        before_packs = {
+            path.relative_to(self.evidence_packs).as_posix(): path.read_bytes()
+            for path in self.evidence_packs.rglob('*') if path.is_file()
+        }
+        before_active = self.active_path.read_bytes()
+        wrong = [
+            notes.media_identity(
+                kind=PHOTO,
+                visual_key='2022-08-19 post viewer sequence 1 of 2'),
+            notes.media_identity(
+                kind=PHOTO,
+                visual_key='2022-08-19 post viewer sequence 2 of 2'),
+        ]
+        wrong_keys = {
+            self.media_key(self.records, post_key_value, identity)
+            for identity in wrong
+        }
+        with self.assertRaisesRegex(
+                NotesError, 'IMPLICIT_MEDIA_DISAPPEARANCE'):
+            self.records.record_media(
+                session_id=self.session, post_key_value=post_key_value,
+                items=[{'identity': identity} for identity in wrong],
+                missing=[], evidence=post_evidence)
+
+        self.assertEqual(self.event_bytes(), before_events)
+        self.assertEqual({
+            path.relative_to(self.records.records).as_posix(): path.read_bytes()
+            for path in self.records.records.rglob('*') if path.is_file()
+        }, before_files)
+        self.assertEqual({
+            path.relative_to(self.evidence_packs).as_posix(): path.read_bytes()
+            for path in self.evidence_packs.rglob('*') if path.is_file()
+        }, before_packs)
+        self.assertEqual(self.active_path.read_bytes(), before_active)
+        self.assertFalse(any(
+            event['kind'] == 'media' and
+            any(row['media_key'] in wrong_keys
+                for row in event['data']['items'])
+            for event in self.records.events))
+
+        recorded = self.records.record_media(
+            session_id=self.session, post_key_value=post_key_value,
+            items=[{'identity': first}, {'identity': second}],
+            missing=[], evidence=post_evidence)
+        self.assertEqual(
+            {row['media_key'] for row in recorded['items']},
+            set(original_keys))
+        media_events = [
+            event for event in self.records.events
+            if event['kind'] == 'media' and
+            event['data']['post_key'] == post_key_value
+        ]
+        self.assertEqual(
+            {row['media_key'] for row in media_events[-1]['data']['items']},
+            set(original_keys))
+
     def test_inventory_environment_filter_does_not_mask_real_media_drift(self):
         identity = notes.media_identity(
             kind=PHOTO, visual_key='inventory-media-drift')
