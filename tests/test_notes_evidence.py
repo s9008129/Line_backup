@@ -260,6 +260,34 @@ class NotesEvidenceTests(unittest.TestCase):
                 statement=str(hard_link), assets=[], context=self.context,
                 output_dir=str(self.packs / uuid.uuid4().hex))
 
+    def test_missing_statement_or_asset_is_pre_mkdir_zero_write(self):
+        cases = (
+            ('missing_statement',
+             str(self.base / 'missing-statement.txt'),
+             [('screenshot', str(self.screenshot))]),
+            ('missing_first_asset',
+             str(self.statement),
+             [('screenshot', str(self.base / 'missing-first.bin')),
+              ('command_stdout', str(self.stdout)),
+              ('command_stderr', str(self.stderr))]),
+            ('missing_last_asset',
+             str(self.statement),
+             [('screenshot', str(self.screenshot)),
+              ('command_stdout', str(self.stdout)),
+              ('command_stderr', str(self.base / 'missing-last.bin'))]),
+        )
+        for name, statement, assets in cases:
+            output = self.packs / ('missing-' + uuid.uuid4().hex)
+            with self.subTest(case=name):
+                with self.assertRaisesRegex(
+                        notes_evidence.NotesEvidenceError,
+                        'EVIDENCE_SOURCE_MISSING'):
+                    notes_evidence.create_bundle(
+                        statement=statement, assets=assets,
+                        context=self.context, output_dir=str(output))
+                self.assertFalse(output.exists())
+        self.assertEqual(list(self.packs.iterdir()), [])
+
     def test_init_context_mismatch_has_no_collection_or_photo_side_effects(self):
         collection_path = self.base / 'wrong-context-collection'
         photo_root = self.base / 'wrong-context-photos'
