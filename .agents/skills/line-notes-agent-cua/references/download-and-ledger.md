@@ -371,7 +371,9 @@ for index, row in enumerate(rows, 1):
 PY
 ```
 
-**`active_hint` 分流。** 腳本以 `active_hint: registered`／`unregistered`／`none` 表示命中狀態。`active_hint` 的 `records_root` 與 `local_list_id` 同時精確命中 `lists` 內某筆已註冊帳本時，只表示前次曾操作該帳本（切換至其他列表的日常常態）；核對確認它不是當次目標後即完成分流，**不構成缺損歷史阻塞**，也不得因此改綁他帳本。只有 `active_hint` 指向未出現在 `lists` 的 `records_root`／`local_list_id`，或 `lists`／索引／帳本讀取被拒絕時，才視為潛在歷史缺損阻塞，停止 `init`／`bind` 並回報。
+**`active_hint` 分流。** 本段與腳本的 `active_hint` 均指當次完整 capture JSON 的根層 `active_hint`。候選的 `lists[].identity.signals.active_hint` 是建立該 identity 時保存的歷史訊號，即使含另一個列表 ID 或「不同列表」文字，也不是當次根層提示；不得用它替換根層值、據此要求重新交接，或改寫原 identity。引用 hint 時標明 JSON 路徑，並以根層提示的 `records_root`＋`local_list_id` 精確對應候選；此對應仍不代表入口或列表身分已通過。
+
+腳本以 `active_hint: registered`／`unregistered`／`none` 表示命中狀態。`active_hint` 的 `records_root` 與 `local_list_id` 同時精確命中 `lists` 內某筆已註冊帳本時，只表示前次曾操作該帳本（切換至其他列表的日常常態）；核對確認它不是當次目標後即完成分流，**不構成缺損歷史阻塞**，也不得因此改綁他帳本。只有 `active_hint` 指向未出現在 `lists` 的 `records_root`／`local_list_id`，或 `lists`／索引／帳本讀取被拒絕時，才視為潛在歷史缺損阻塞，停止 `init`／`bind` 並回報。
 
 **前景目標與 `display_name` 對稱規則。** Owner 交接的有效 LINE 記事本前景即為本次目標，不需先在 `lists` 找到同名帳本才可備份；`display_name`／中文標題只作線索，**同名或不同名皆不能單獨決定 `bind`、`init` 或停止**。「**零同名候選**」（`display_name` 完全相符為 0，例如過濾後得到 `matches: []`）只是尚未完成核對的中間觀察，不等於身分不符、候選歧義或停止理由，也不等於自動認定新列表，仍須完成全部 N 份 `identity`／`posts` 交叉核對；只有完成全核對後仍有真實身分衝突，才是 **Route C** 阻塞。
 
