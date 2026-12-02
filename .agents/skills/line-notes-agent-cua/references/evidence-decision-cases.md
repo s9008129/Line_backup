@@ -281,7 +281,7 @@
 
 - **前提：** CUA 輸入回傳錯誤，AX／截圖仍可讀；可能為 `PARTIAL_AX_ONLY`（AX 元素／選單輸入可用、pointer 座標通道不可用）。
 - **觀察（假設）：** 工具原始錯誤含 `noWindowsAvailable`；pointer 座標通道不可用，app／window 綁定或輸入能力尚未恢復。
-- **可支持命題：** 只證明這次輸入回傳錯誤；`ENTRY_LOST` 與 `INPUT_UNAVAILABLE` 可同時成立。`noWindowsAvailable` 是視窗層錯誤，不是座標映射錯誤。底層原因仍為 `UNKNOWN`。
+- **可支持命題：** 只證明這次輸入回傳錯誤；`ENTRY_LOST` 與 `INPUT_UNAVAILABLE` 可同時成立。`noWindowsAvailable` 是視窗層錯誤，不是座標映射錯誤。底層原因仍為 `UNKNOWN`。macOS 的 `cua.listApps()` 不含 `windows`，`cua.listWindows` 不存在；`getApp`／`captureAndPersist` 只證明 `observe_capability=AVAILABLE`（skyshot 觀察路徑），不證明 action 路徑的可輸入視窗可用性。錯誤若標明 `-10005: noWindowsAvailable`，另記 `cua_reason=CUA_NO_WINDOWS_AVAILABLE`，OS 底層原因仍維持 `UNKNOWN`。
 - **允許動作：** 只依當次 CUA 工具文件支援的唯讀列舉與 handle reacquire；不得猜測未記載的參數形狀（如 `getApp({windowId})`）。`osascript`／System Events 非 CUA reacquire，只能標為非 CUA OS 唯讀診斷。所有恢復 pointer／導覽與 handle reacquire 均須經 `persistSingleInput` 保存原始 request／raw／diagnostic（見[單次 CUA 輸入保存 helper](evidence-template.md#單次-cua-輸入保存-helper)）。每步後重新觀察；只有新證據顯示通道恢復才考慮一次有證據輸入；連續兩次無新資訊即停並進 `HANDOFF_REQUIRED`。
 - **禁止推論：** 換 API、全螢幕切換、測試按鍵、重複 reset、同一錯誤重試或輪換截圖像素／螢幕點／視窗相對座標空間能恢復通道；`osascript` 查詢可冒充 CUA reacquire。
 - **缺少證據：** 真實 `noWindowsAvailable` 根因與可恢復條件仍 `UNKNOWN`；手寫 curated 摘要不得取代 `persistSingleInput` 的原始 receipt。

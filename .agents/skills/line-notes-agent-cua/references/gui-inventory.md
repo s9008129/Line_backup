@@ -136,6 +136,7 @@
 - 捲動的方法與單位依當次工具文件；macOS native scroll 使用 page count，不從型別範例猜 pixels、捲軸值或未支援按鍵。原始輸入回傳與事後畫面一併保存；工具拒絕或角色不符的呼叫不算有效邊界探測，停止依賴該前提的操作，不換入口繞過。
 - 座標、AX 元素與快捷鍵只在當次映射成立時使用。視窗移動、縮放、換頁、popup 重開、前景中斷或觀察來源變化都會使舊定位失效。
 - 主視窗截圖／AX 可能漏掉獨立 popup 或 chooser；這不代表控制項沒有出現。必要時依當次 Owner 授權與平台能力使用指定區域的唯讀截圖，只保存任務需要的私有區域，不上傳外部服務。
+- 視覺核對優先使用 AX 與已保存觀察 metadata；僅在確需核對 viewer chrome／工具列／控制區並建立暫存裁切檔時，先確定性讀回該檔實際 `pixelWidth`／`pixelHeight`，須小於完整截圖且符合宣告的 chrome／工具列範圍才可開啟檢視；尺寸等於完整截圖或超出宣告範圍時直接丟棄、不檢視。暫存裁切檔不納入任務 evidence bundle，也不分析或轉錄偶然出現的媒體預覽。
 - Viewer 已就緒且媒體身分成立、控制未見時，先依 [B1](#目標與下載控制就緒b1) 檢查 intent 前的隱藏分支：只有當次安全方法已歸屬同一 viewer／選中項，且 ordinal／前次引用／新證據條件與 reveal 額度均成立，才可進既有 intent；否則停在 intent 前。無點擊移鼠能力未查明記 `UNKNOWN`、明確不支援記 `NOT_AVAILABLE`，不得猜 API。不得在任何 intent 前先送 hover／click，也不把能力不足說成控制不存在或 LINE 失敗。
 - 對可用來源，在同一媒體、同一幾何下做最小對照並保存各自原件。記錄來源、觀察時間、焦點、hover／其他輸入、幾何及變化／漂移；不同來源不是原子快照，須保留時間差並核對媒體與視窗連續性。需要比較狀態時，保留等時長靜置對照；這種唯讀對照不授予 reveal 或額度。任何 hover／pointer move 與 selected-filmstrip `NAVIGATION` 都只在 B1 的 intent 後單一路徑送出，不能提前探測。
 - 除 [B1](#目標與下載控制就緒b1) 明列的 intent 後單次 hover 與 selected-filmstrip `NAVIGATION` 外，不可額外 click 探索，且候選不是 hover 或下載控制。不得切換五格反覆查找；控制歸屬、作用或下載映射未證明時不得按下載控制，但工具列隱藏分支仍只有在 B1 的安全方法與額度均成立時才可進 intent。不得重播 reveal／intent、使用舊點位、以固定等待當成修復，或把 fresh capture 本身當成新證據。
@@ -175,7 +176,7 @@
 | `observe_capability` | `AVAILABLE`、`UNAVAILABLE`、`UNKNOWN` | AX／截圖的當次可用性與範圍 |
 | `input_capability` | `AVAILABLE`、`UNAVAILABLE`、`PARTIAL_AX_ONLY`、`UNKNOWN` | 工具文件支持的輸入能力與原始回傳；`PARTIAL_AX_ONLY` 表示 AX 元素／選單輸入可用但 pointer 座標通道不可用，僅視覺可見且須座標點擊的控制不得當 `AVAILABLE`，該路徑按 `INPUT_UNAVAILABLE` 處理。 |
 
-`ENTRY_LOST` 表示頁面角色或指定列表連續性失去；`INPUT_UNAVAILABLE` 表示輸入通道不可用。兩者可同時成立，分開記錄。`noWindowsAvailable` 只記實際錯誤欄位；底層原因維持 `UNKNOWN`。`foreground=VALID` 只證明 app／window 綁定與交接仍有效，不能單獨支持入口可用；`PARTIAL_AX_ONLY` 也不是完整輸入能力。
+`ENTRY_LOST` 表示頁面角色或指定列表連續性失去；`INPUT_UNAVAILABLE` 表示輸入通道不可用。兩者可同時成立，分開記錄。`noWindowsAvailable` 只記實際錯誤欄位；底層原因維持 `UNKNOWN`。`foreground=VALID` 只證明 app／window 綁定與交接仍有效，不能單獨支持入口可用；`PARTIAL_AX_ONLY` 也不是完整輸入能力。macOS 上 `cua.listApps()` 不提供 `windows` 欄位，`cua.listWindows` 不存在；`cua.getApp('jp.naver.line.mac')`／`captureAndPersist` 走 skyshot 觀察路徑，只證明 `observe_capability=AVAILABLE`，不證明 action 路徑具可輸入視窗（`input_capability`）。動作回 `-10005: noWindowsAvailable`（`cua_reason=CUA_NO_WINDOWS_AVAILABLE`）時，即使上述 getApp 與 fresh `captureAndPersist` 均成功，仍記 `observe_capability=AVAILABLE`、`input_capability=UNAVAILABLE`，並原樣保留錯誤 diagnostic；底層原因維持 `UNKNOWN`。
 
 ### 有界恢復階梯
 
@@ -183,7 +184,7 @@
 2. 若前景有效、來源仍可證明是同一指定列表所屬聊天、輸入通道可用，且 Notes 控制在當次可唯一辨識與定位，可用該控制導覽一次。`PARTIAL_AX_ONLY` 不算輸入通道可用；AX 缺失時，視覺路徑另需可送出的 pointer 通道，且必須有足夠的視覺歸屬、控制區域與座標映射；不得搜尋或選擇其他聊天室。
 3. 若輸入通道失效，只使用當次 CUA 工具文件支援的唯讀 app／window 列舉與 handle 重新取得；只可呼叫文件明載的形狀，未記載的參數形狀（例如 `getApp({windowId})`）不得試探。這是 CUA reacquire；不等同 notes `bind`，也不證明輸入能力已恢復。`osascript`／System Events／外部 CGWindow 查詢不是 CUA reacquire，不得作為前景／handle 恢復或座標輸入依據，只能標為非 CUA OS 唯讀診斷。若舊 handle 回報 `Computer Use is not active` 並要求 `get_app_state`，不要重送原失敗 input，也不要猜未文檔化的 `get_app_state` 參數。先依當次 API 文件以 `cua.getApp('jp.naver.line.mac')` 重取同一已授權 LINE（文件 API 改變時以當次文件為準），再以 `captureAndPersist` 取得 fresh 原件並序列讀回 summary，重核前景、入口與原 scan 後才按原 Session 接續。`getApp` 失敗或通道撤除仍停止並保留現場，不重置交易、不自動核准未知權限；成功也不構成 GUI grant，也不擴張播放或下載邊界。若輸入回報 `The user changed ... Re-query the latest state with get_app_state before sending more actions.`，不得重送原失敗輸入或猜測未文件化的 `get_app_state` 參數；先以 `captureAndPersist` 取得 fresh 觀察，並原樣保留錯誤 diagnostic（`complete=false` 或 `blockers` 含 `RAW_RETURN_INCOMPLETE` 均不得掩蓋）。已執行文件化 `getApp` reacquire 仍遭拒絕，或無法以當次文件化唯讀觀察正面確認仍屬同一連續前景／app 實例（含 Owner 操作電腦或暫停）時，直接視為前景中斷並進 `HANDOFF_REQUIRED`，停止所有 GUI 輸入；待 Owner 明示重新交接後才建立新 notes Session ID。
 4. 每一步後重新觀察 app／window、前景、頁面角色、觀察及輸入能力。只有新證據顯示輸入能力恢復，才可考慮下一步；重新映射後才可定位控制。普通導覽點擊回傳 `NATIVE_RETURN_UNDEFINED`（`blockers=[]`）不代表成功、控制命中或 `NOT_SENT`；須以 `captureAndPersist` 取得 fresh 觀察核對頁面角色是否實際轉換。若仍停原頁（無可見狀態轉換），記為「結果不明／未觀察到狀態轉換」，計入同一根因的有界嘗試（最多三次，連續兩次無新資訊即停並進 `HANDOFF_REQUIRED`）；不得宣稱 viewer 已開啟，也不得在沒有新證據時重擊。
-5. 沒有新證據不重試。同根因最多三次有證據嘗試；連續兩次沒有新資訊即停止。連續 `-10005 noWindowsAvailable` 下輪換截圖像素／螢幕點／視窗相對座標空間不計新方法或新證據，也不是映射修正；兩次無新資訊即停並依步驟 6 進 `HANDOFF_REQUIRED`。不得用換 API、全螢幕切換、測試按鍵、舊座標或反覆 reset 繞過失效通道。
+5. 沒有新證據不重試。同根因最多三次有證據嘗試；連續兩次沒有新資訊即停止。連續 `-10005 noWindowsAvailable` 下輪換截圖像素／螢幕點／視窗相對座標空間不計新方法或新證據，也不是映射修正；兩次無新資訊即停並依步驟 6 進 `HANDOFF_REQUIRED`。`getApp`／`captureAndPersist` 成功只代表 skyshot 觀察路徑可用，不代表 action 路徑有可輸入視窗；此錯誤經文件化 getApp 與 fresh capture 後仍重現時，維持 `observe_capability=AVAILABLE`、`input_capability=UNAVAILABLE`，不試探 `get_app_state`、`getApp({windowId})` 或以 `osascript` 充當 CUA reacquire。不得用換 API、全螢幕切換、測試按鍵、舊座標或反覆 reset 繞過失效通道。
 6. 若當次 CUA 工具文件支援的唯讀 app/window 列舉與 handle reacquire 取得同一已授權列表，並以當次證據核對身分與有效前景，則恢復操作；無法安全取得時進入 `HANDOFF_REQUIRED`，停止 GUI 輸入並回報具體全域阻塞。重新取得同一授權前景後仍須重新核對入口，再從既有入口接續。
 
 所有入口恢復之 pointer／導覽嘗試與 CUA handle reacquire 呼叫，均須透過 `evidenceTools.persistSingleInput` 保存原始 request／raw／diagnostic（見[單次 CUA 輸入保存 helper](evidence-template.md#單次-cua-輸入保存-helper)），不得僅留手寫 curated 摘要。

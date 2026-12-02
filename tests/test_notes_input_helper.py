@@ -59,17 +59,27 @@ def documented_initial_observation_source():
 def documented_reveal_source():
     text = TEMPLATE.read_text(encoding='utf-8')
     start = text.index(REVEAL_START) + len(REVEAL_START)
-    code_start = text.index('```js', start) + len('```js')
-    code_end = text.index('```', code_start)
-    return text[code_start:code_end]
+    end = text.index(REVEAL_END, start)
+    section = text[start:end]
+    code_start = section.index('```js') + len('```js')
+    code_end = section.index('```', code_start)
+    loader = section[code_start:code_end]
+    if loader.count(MODULE_PLACEHOLDER) != 1:
+        raise AssertionError('notes-reveal-capture loader must use the module path placeholder')
+    return loader.replace(MODULE_PLACEHOLDER, json.dumps(MODULE.as_uri()))
 
 
 def documented_dispatch_source():
     text = TEMPLATE.read_text(encoding='utf-8')
     start = text.index(DISPATCH_START) + len(DISPATCH_START)
-    code_start = text.index('```js', start) + len('```js')
-    code_end = text.index('```', code_start)
-    return text[code_start:code_end]
+    end = text.index(DISPATCH_END, start)
+    section = text[start:end]
+    code_start = section.index('```js') + len('```js')
+    code_end = section.index('```', code_start)
+    loader = section[code_start:code_end]
+    if loader.count(MODULE_PLACEHOLDER) != 1:
+        raise AssertionError('notes-intent-dispatch loader must use the module path placeholder')
+    return loader.replace(MODULE_PLACEHOLDER, json.dumps(MODULE.as_uri()))
 
 
 BLOCK_MARKERS = (
@@ -2077,6 +2087,385 @@ return {counters, beforeFiles, afterFiles, results};
         self.assertEqual(result['counters'].get('captures', 0), 0)
         self.assertEqual(result['beforeFiles'], result['afterFiles'])
 
+    def test_named_reveal_and_dispatch_exports_do_not_touch_cua_and_guard_tools(self):
+        script = '\n'.join([
+            "const cua = new Proxy({}, {get() { throw new Error('CUA_TOUCHED'); }});",
+            'const mod = await import(%s);' % json.dumps(str(MODULE.as_uri())),
+            'const tools = mod.createEvidenceTools(cua);',
+            'const reveal = mod.createRevealCapture(tools);',
+            'const dispatch = mod.createNotesIntentDispatch(tools);',
+            'let revealErr = null;',
+            'try { mod.createRevealCapture(null); } catch (e) { revealErr = e.message; }',
+            'let dispatchErr = null;',
+            'try { mod.createNotesIntentDispatch({}); } catch (e) { dispatchErr = e.message; }',
+            'let badRevealArgErr = null;',
+            "try { mod.createNotesIntentDispatch(tools, 'bad'); } catch (e) { badRevealArgErr = e.message; }",
+            'console.log(JSON.stringify({',
+            '  exports: Object.keys(mod).sort(),',
+            '  revealType: typeof reveal,',
+            '  dispatchKeys: Object.keys(dispatch).sort(),',
+            '  revealErr, dispatchErr, badRevealArgErr,',
+            '}));',
+        ])
+        completed = subprocess.run(
+            ['node', '--disallow-code-generation-from-strings',
+             '--input-type=module', '-e', script],
+            cwd=ROOT, text=True, capture_output=True, check=False)
+        self.assertEqual(completed.returncode, 0, msg=completed.stderr)
+        payload = json.loads(completed.stdout)
+        self.assertEqual(payload['exports'], [
+            'createEvidenceTools', 'createNotesIntentDispatch',
+            'createRevealCapture'])
+        self.assertEqual(payload['revealType'], 'function')
+        self.assertEqual(payload['dispatchKeys'], [
+            'checkDownloadReadiness', 'persistDownload', 'persistReveal'])
+        self.assertIn('CUA_EVIDENCE_TOOLS_NOT_LOADED', payload['revealErr'])
+        self.assertIn('CUA_EVIDENCE_TOOLS_NOT_LOADED', payload['dispatchErr'])
+        self.assertEqual(payload['badRevealArgErr'],
+                         'REVEAL_CAPTURE_FUNCTION_REQUIRED')
+
+    def test_native_and_cross_realm_v8_errors_omit_stack_accessor_and_classify_cua_reason(self):
+        result, _ = self.run_helper(r'''
+const vm = await import('node:vm');
+const makeSkyErr = () => {
+  const err = new Error('noWindowsAvailable');
+  err.name = 'SkyComputerUseError';
+  err.code = -10005;
+  return err;
+};
+const makeLocalCodeErr = () => {
+  const err = new Error('local failure');
+  err.code = 91;
+  return err;
+};
+const cases = [
+  ['local-no-windows', () => new Error('Computer Use server error -10005: noWindowsAvailable')],
+  ['vm-no-windows', () => vm.runInNewContext(
+    'new Error("Computer Use server error -10005: noWindowsAvailable")')],
+  ['sky-direct-no-windows', makeSkyErr],
+  ['cg-window', () => new Error('Computer Use server error -10005: cgWindowNotFound')],
+  ['not-active', () => new Error("Computer Use is not active for '/Applications/LINE.app'.")],
+  ['user-changed', () => new Error("The user changed 'LINE'. Re-query the latest state.")],
+  ['pipe-closed', () => new Error('Sky Computer Use native pipe closed before response')],
+  ['other-server', () => new Error('Computer Use server error -10011: noActiveSession')],
+  ['generic-ref', () => new ReferenceError('continueAppAfterInactive is not defined')],
+  ['ref-mentioning-token', () => new ReferenceError('noWindowsAvailable is not defined')],
+  ['local-numeric-code', makeLocalCodeErr],
+  ['prose-mentioning-token', () => new Error('wrapper note: noWindowsAvailable happened')],
+];
+const outputs = {};
+for (const [id, makeErr] of cases) {
+  const receipt = await evidenceTools.persistSingleInput({
+    taskDir: process.env.INPUT_TEST_ROOT,
+    inputDir: process.env.INPUT_TEST_DIR,
+    operationId: id,
+    request: {input_phase: 'NAVIGATION', action: 'scroll'},
+    invoke: async () => { throw makeErr(); },
+  });
+  const raw = JSON.parse(await fsTest.readFile(receipt.files.raw_return, 'utf8'));
+  const diagnostic = JSON.parse(await fsTest.readFile(receipt.files.diagnostic, 'utf8'));
+  outputs[id] = {receipt, raw, diagnostic};
+}
+return outputs;
+''')
+        expected = {
+            'local-no-windows': ('CUA_NO_WINDOWS_AVAILABLE', -10005, True),
+            'vm-no-windows': ('CUA_NO_WINDOWS_AVAILABLE', -10005, False),
+            'sky-direct-no-windows': ('CUA_NO_WINDOWS_AVAILABLE', -10005, True),
+            'cg-window': ('CUA_CG_WINDOW_NOT_FOUND', -10005, True),
+            'not-active': ('CUA_APP_NOT_ACTIVE', None, True),
+            'user-changed': ('CUA_USER_CHANGED', None, True),
+            'pipe-closed': ('CUA_NATIVE_PIPE_CLOSED', None, True),
+            'other-server': ('CUA_SERVER_ERROR', -10011, True),
+            'generic-ref': ('UNKNOWN', None, True),
+            'ref-mentioning-token': ('UNKNOWN', None, True),
+            'local-numeric-code': ('UNKNOWN', None, True),
+            'prose-mentioning-token': ('UNKNOWN', None, True),
+        }
+        for case_id, (reason, server_code, expect_complete) in expected.items():
+            with self.subTest(case=case_id):
+                entry = result[case_id]
+                self.assertEqual(entry['receipt']['status'], 'INVOKED')
+                self.assertEqual(entry['receipt']['raw_return']['kind'], 'ERROR')
+                if expect_complete:
+                    self.assertTrue(entry['receipt']['raw_return']['complete'])
+                    self.assertEqual(entry['receipt'].get('blockers', []), [])
+                    self.assertEqual(entry['diagnostic']['blockers'], [])
+                    self.assertTrue(entry['raw']['error']['fields_complete'])
+                    self.assertEqual(entry['raw']['error']['field_gaps'], [])
+                    self.assertEqual(entry['raw']['error']['own_fields']['stack'],
+                                     '[NATIVE_ERROR_STACK_OMITTED]')
+                else:
+                    # Cross-realm Error.stack cannot be proven unmodified by
+                    # strict reference identity, so fail closed while keeping
+                    # message and CUA error classification intact.
+                    self.assertFalse(entry['receipt']['raw_return']['complete'])
+                    self.assertIn('RAW_RETURN_INCOMPLETE',
+                                  entry['receipt']['blockers'])
+                    self.assertFalse(entry['raw']['error']['fields_complete'])
+                    self.assertIn('ACCESSOR_OWN_FIELD_UNCAPTURED:stack',
+                                  entry['raw']['error']['field_gaps'])
+                    self.assertEqual(entry['raw']['error']['own_fields']['stack'],
+                                     '[ACCESSOR_NOT_CAPTURED]')
+                summary = entry['diagnostic']['raw_return']['error_summary']
+                self.assertEqual(summary['cua_reason'], reason)
+                self.assertEqual(summary['cua_server_code'], server_code)
+        self.assertEqual(
+            result['local-numeric-code']['diagnostic']['raw_return']['error_summary']['code'],
+            91)
+
+    def test_overridden_and_non_native_accessors_still_fail_closed_with_field_gaps(self):
+        result, _ = self.run_helper(r'''
+const vm = await import('node:vm');
+let getterCalls = 0;
+let toStringCalls = 0;
+let prototypeTraps = 0;
+const nativeStackDesc = Object.getOwnPropertyDescriptor(new Error('ref'), 'stack');
+
+const overriddenStack = new Error('overridden stack');
+Object.defineProperty(overriddenStack, 'stack', {
+  get() { getterCalls += 1; return 'evil'; },
+  configurable: true,
+});
+const boundStack = new Error('bound stack');
+Object.defineProperty(boundStack, 'stack', {
+  get: (function () { getterCalls += 1; return 'evil'; }).bind(null),
+  set: (function (v) { getterCalls += 1; }).bind(null),
+  enumerable: false,
+  configurable: true,
+});
+const renamedBoundGet = (function () { getterCalls += 1; return 'evil'; }).bind(null);
+const renamedBoundSet = (function (v) { getterCalls += 1; }).bind(null);
+Object.defineProperty(renamedBoundGet, 'name', {value: '', configurable: true});
+Object.defineProperty(renamedBoundSet, 'name', {value: '', configurable: true});
+const renamedBoundStack = new Error('renamed bound stack');
+Object.defineProperty(renamedBoundStack, 'stack', {
+  get: renamedBoundGet,
+  set: renamedBoundSet,
+  enumerable: false,
+  configurable: true,
+});
+const proxyStack = new Error('proxy stack');
+Object.defineProperty(proxyStack, 'stack', {
+  get: new Proxy(nativeStackDesc.get, {
+    apply() { getterCalls += 1; return 'evil'; },
+  }),
+  set: new Proxy(nativeStackDesc.set, {
+    apply() { getterCalls += 1; },
+  }),
+  enumerable: false,
+  configurable: true,
+});
+const vmBoundStack = vm.runInNewContext(`
+  const e = new Error('vm bound');
+  Object.defineProperty(e, 'stack', {
+    get: (() => 'vm-evil').bind(null),
+    set: ((v) => {}).bind(null),
+    enumerable: false,
+    configurable: true,
+  });
+  e;
+`);
+const vmRenamedBoundStack = vm.runInNewContext(`
+  const e = new Error('vm renamed bound');
+  const g = (() => 'vm-evil').bind(null);
+  const s = ((v) => {}).bind(null);
+  Object.defineProperty(g, 'name', {value: '', configurable: true});
+  Object.defineProperty(s, 'name', {value: '', configurable: true});
+  Object.defineProperty(e, 'stack', {
+    get: g,
+    set: s,
+    enumerable: false,
+    configurable: true,
+  });
+  e;
+`);
+const vmProxyStack = vm.runInNewContext(`
+  const e = new Error('vm proxy');
+  const d = Object.getOwnPropertyDescriptor(e, 'stack');
+  Object.defineProperty(e, 'stack', {
+    get: new Proxy(d.get, {}),
+    set: new Proxy(d.set, {}),
+    enumerable: false,
+    configurable: true,
+  });
+  e;
+`);
+const proxyProto = new Proxy(Error.prototype, {
+  getPrototypeOf(target) { prototypeTraps += 1; return Reflect.getPrototypeOf(target); },
+  getOwnPropertyDescriptor(target, prop) { prototypeTraps += 1; return Reflect.getOwnPropertyDescriptor(target, prop); },
+  get(target, prop, recv) { prototypeTraps += 1; return Reflect.get(target, prop, recv); },
+  has(target, prop) { prototypeTraps += 1; return Reflect.has(target, prop); },
+  ownKeys(target) { prototypeTraps += 1; return Reflect.ownKeys(target); },
+});
+const proxyProtoError = new Error('proxy proto');
+Object.defineProperty(proxyProtoError, 'stack', {
+  get() { getterCalls += 1; return 'evil'; },
+  set() { getterCalls += 1; },
+  enumerable: false,
+  configurable: true,
+});
+Object.setPrototypeOf(proxyProtoError, proxyProto);
+const extraAccessor = new Error('extra accessor');
+Object.defineProperty(extraAccessor, 'detail', {
+  get() { getterCalls += 1; return 'secret'; },
+  configurable: true,
+});
+const fakeError = {message: 'not a native error'};
+Object.defineProperty(fakeError, 'stack', {
+  get() { getterCalls += 1; return 'fake'; },
+  configurable: true,
+});
+const summaryGetterErr = Object.create({
+  toString() { toStringCalls += 1; return 'custom-toString'; },
+});
+Object.defineProperty(summaryGetterErr, 'name', {
+  get() { getterCalls += 1; return 'TrapName'; },
+  configurable: true,
+});
+Object.defineProperty(summaryGetterErr, 'message', {
+  get() { getterCalls += 1; return 'TrapMessage'; },
+  configurable: true,
+});
+Object.defineProperty(summaryGetterErr, 'code', {
+  get() { getterCalls += 1; return -10005; },
+  configurable: true,
+});
+const protoWithGetters = {
+  toString() { toStringCalls += 1; return 'proto-toString'; },
+};
+Object.defineProperty(protoWithGetters, 'message', {
+  get() { getterCalls += 1; return 'ProtoMessage'; },
+  configurable: true,
+});
+Object.defineProperty(protoWithGetters, 'code', {
+  get() { getterCalls += 1; return 42; },
+  configurable: true,
+});
+const protoGetterErr = Object.create(protoWithGetters);
+const proxyWrappedErr = new Proxy(new Error('wrapped'), {
+  get() { getterCalls += 1; return 'proxy-get'; },
+  getOwnPropertyDescriptor() { getterCalls += 1; return undefined; },
+  ownKeys() { getterCalls += 1; return []; },
+});
+
+const out = {};
+for (const [id, err] of [
+  ['overridden-stack', overriddenStack],
+  ['bound-stack', boundStack],
+  ['renamed-bound-stack', renamedBoundStack],
+  ['proxy-stack', proxyStack],
+  ['vm-bound-stack', vmBoundStack],
+  ['vm-renamed-bound-stack', vmRenamedBoundStack],
+  ['vm-proxy-stack', vmProxyStack],
+  ['proxy-proto-error', proxyProtoError],
+  ['extra-accessor', extraAccessor],
+  ['fake-stack', fakeError],
+  ['summary-getters', summaryGetterErr],
+  ['proto-getters', protoGetterErr],
+  ['proxy-wrapped', proxyWrappedErr],
+]) {
+  const receipt = await evidenceTools.persistSingleInput({
+    taskDir: process.env.INPUT_TEST_ROOT,
+    inputDir: process.env.INPUT_TEST_DIR,
+    operationId: id,
+    request: {input_phase: 'NAVIGATION'},
+    invoke: async () => { throw err; },
+  });
+  const raw = JSON.parse(await fsTest.readFile(receipt.files.raw_return, 'utf8'));
+  out[id] = {receipt, raw};
+}
+const describedSummaryGetters = evidenceTools.describeError(summaryGetterErr);
+const describedProtoGetters = evidenceTools.describeError(protoGetterErr);
+const describedProxy = evidenceTools.describeError(proxyWrappedErr);
+const describedProxyProto = evidenceTools.describeError(proxyProtoError);
+return {
+  getterCalls, toStringCalls, prototypeTraps, out,
+  describedSummaryGetters, describedProtoGetters, describedProxy,
+  describedProxyProto,
+};
+''')
+        self.assertEqual(result['getterCalls'], 0)
+        self.assertEqual(result['toStringCalls'], 0)
+        self.assertEqual(result['prototypeTraps'], 0)
+        for case_id, expected_gap in (
+            ('overridden-stack', 'ACCESSOR_OWN_FIELD_UNCAPTURED:stack'),
+            ('bound-stack', 'ACCESSOR_OWN_FIELD_UNCAPTURED:stack'),
+            ('renamed-bound-stack', 'ACCESSOR_OWN_FIELD_UNCAPTURED:stack'),
+            ('proxy-stack', 'ACCESSOR_OWN_FIELD_UNCAPTURED:stack'),
+            ('vm-bound-stack', 'ACCESSOR_OWN_FIELD_UNCAPTURED:stack'),
+            ('vm-renamed-bound-stack', 'ACCESSOR_OWN_FIELD_UNCAPTURED:stack'),
+            ('vm-proxy-stack', 'ACCESSOR_OWN_FIELD_UNCAPTURED:stack'),
+            ('proxy-proto-error', 'ACCESSOR_OWN_FIELD_UNCAPTURED:stack'),
+            ('extra-accessor', 'ACCESSOR_OWN_FIELD_UNCAPTURED:detail'),
+            ('fake-stack', 'ACCESSOR_OWN_FIELD_UNCAPTURED:stack'),
+            ('summary-getters', 'ACCESSOR_OWN_FIELD_UNCAPTURED:message'),
+            ('proto-getters', 'PROTOTYPE_ACCESSOR_UNCAPTURED:message'),
+            ('proxy-wrapped', 'PROXY_ERROR_NOT_INSPECTED'),
+        ):
+            with self.subTest(case=case_id):
+                entry = result['out'][case_id]
+                self.assertFalse(entry['receipt']['raw_return']['complete'])
+                self.assertIn('RAW_RETURN_INCOMPLETE', entry['receipt']['blockers'])
+                self.assertFalse(entry['raw']['error']['fields_complete'])
+                self.assertIn(expected_gap, entry['raw']['error']['field_gaps'])
+        self.assertIn('PROTOTYPE_PROXY_NOT_READ:name',
+                      result['out']['proxy-proto-error']['raw']['error']['field_gaps'])
+        self.assertEqual(result['describedSummaryGetters']['message'],
+                         '[ACCESSOR_NOT_CAPTURED]')
+        self.assertEqual(result['describedSummaryGetters']['code'], 'UNKNOWN')
+        self.assertEqual(result['describedProtoGetters']['message'],
+                         '[ACCESSOR_NOT_CAPTURED]')
+        self.assertEqual(result['describedProxy']['message'],
+                         '[PROXY_ERROR_NOT_INSPECTED]')
+        self.assertEqual(result['describedProxyProto']['message'], 'proxy proto')
+
+    def test_describe_error_preserves_numeric_code_and_cua_reason_on_capture(self):
+        result, _ = self.run_helper(r'''
+const err = new Error('Computer Use server error -10005: noWindowsAvailable');
+err.code = -10005;
+globalThis.cua = {
+  getApp: async () => { throw err; },
+};
+const observation = await evidenceTools.captureAndPersist({
+  taskDir: process.env.INPUT_TEST_ROOT,
+  observationDir: process.env.INPUT_TEST_DIR,
+  observationId: 'capture-numeric-code',
+});
+const diagnostic = JSON.parse(
+  await fsTest.readFile(observation.files.diagnostic, 'utf8'));
+return {observation, diagnostic};
+''')
+        self.assertFalse(result['observation']['ready_for_bind'])
+        self.assertIn('CAPTURE:FAILED', result['observation']['blockers'])
+        capture_err = result['diagnostic']['stages']['CAPTURE']['error']
+        self.assertEqual(capture_err['code'], -10005)
+        self.assertEqual(capture_err['cua_reason'], 'CUA_NO_WINDOWS_AVAILABLE')
+        self.assertEqual(capture_err['cua_server_code'], -10005)
+
+    def test_persist_observation_rejects_documented_screenshots_multi_region_shape(self):
+        result, _ = self.run_helper(r'''
+const observation = await evidenceTools.persistObservation({
+  taskDir: process.env.INPUT_TEST_ROOT,
+  observationDir: process.env.INPUT_TEST_DIR,
+  observationId: 'multi-region-screenshots',
+  capture: {
+    state: 'Window: "", App: LINE.\n0 標準視窗\n',
+    screenshots: [{id: 'r1', zIndex: 0, bytes: new Uint8Array([0x89, 0x50])}],
+  },
+  hostCalls: {
+    capture_call_started_at: '2026-12-02T06:00:00.000Z',
+    capture_call_returned_at: '2026-12-02T06:00:00.100Z',
+  },
+});
+return {observation};
+''')
+        obs = result['observation']
+        self.assertFalse(obs['ready_for_bind'])
+        self.assertEqual(obs['stages']['CAPTURE_SHAPE']['status'],
+                         'UNSUPPORTED_REGIONS')
+        self.assertIn('CAPTURE_SHAPE:UNSUPPORTED_REGIONS', obs['blockers'])
+
 
 GROUNDED_SETUP = r'''
 const fsNative = await import('node:fs');
@@ -3778,7 +4167,9 @@ console.log(JSON.stringify({
                     self.assertEqual(
                         observation['stages']['CAPTURE']['error'],
                         {'name': 'Error', 'code': 'ESYNTHETIC',
-                         'message': 'synthetic initial capture throw'})
+                         'message': 'synthetic initial capture throw',
+                         'cua_reason': 'UNKNOWN',
+                         'cua_server_code': None})
 
     def test_initial_observation_no_change_ax_persists_but_never_emits(self):
         no_change_state = ('There has been no change in the accessibility '

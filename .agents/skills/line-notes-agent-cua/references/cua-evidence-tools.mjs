@@ -7,12 +7,142 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { types as utilTypes } from 'node:util';
 
+const NATIVE_ERROR_STACK_DESCRIPTOR = Object.getOwnPropertyDescriptor(new Error(), 'stack');
+const CUA_POLICY_OR_TRANSPORT_ERROR_NAMES = new Set([
+  'Error', 'SkyComputerUseError', 'SkyComputerUseTransportError', 'UNKNOWN',
+]);
+
+function classifyCuaError(errorName, rawCode, message) {
+  const name = typeof errorName === 'string' ? errorName : 'UNKNOWN';
+  const text = typeof message === 'string' ? message : '';
+  const serverMatch = /^Computer Use server error\s+(-?\d+)\s*:\s*([A-Za-z0-9_.-]+)\b/.exec(text);
+  if (serverMatch) {
+    const parsedCode = Number.parseInt(serverMatch[1], 10);
+    const serverDetail = serverMatch[2];
+    const cua_server_code = Number.isSafeInteger(parsedCode) ? parsedCode : null;
+    if (serverDetail === 'noWindowsAvailable') {
+      return { cua_reason: 'CUA_NO_WINDOWS_AVAILABLE', cua_server_code };
+    }
+    if (serverDetail === 'cgWindowNotFound') {
+      return { cua_reason: 'CUA_CG_WINDOW_NOT_FOUND', cua_server_code };
+    }
+    return { cua_reason: 'CUA_SERVER_ERROR', cua_server_code };
+  }
+  if (name === 'SkyComputerUseError') {
+    const cua_server_code = Number.isSafeInteger(rawCode) ? rawCode : null;
+    if (/(?:^|:\s*)noWindowsAvailable\b/.test(text)) {
+      return { cua_reason: 'CUA_NO_WINDOWS_AVAILABLE', cua_server_code };
+    }
+    if (/(?:^|:\s*)cgWindowNotFound\b/.test(text)) {
+      return { cua_reason: 'CUA_CG_WINDOW_NOT_FOUND', cua_server_code };
+    }
+    return { cua_reason: 'CUA_SERVER_ERROR', cua_server_code };
+  }
+  if (CUA_POLICY_OR_TRANSPORT_ERROR_NAMES.has(name)) {
+    if (/^Computer Use is not active for\b/.test(text)) {
+      return { cua_reason: 'CUA_APP_NOT_ACTIVE', cua_server_code: null };
+    }
+    if (/^The user changed\b/.test(text)) {
+      return { cua_reason: 'CUA_USER_CHANGED', cua_server_code: null };
+    }
+    if (/^Sky Computer Use native pipe closed\b/.test(text)) {
+      return { cua_reason: 'CUA_NATIVE_PIPE_CLOSED', cua_server_code: null };
+    }
+  }
+  return { cua_reason: 'UNKNOWN', cua_server_code: null };
+}
+
+function isNativeErrorStackAccessor(value, key, descriptor) {
+  return key === 'stack' &&
+    !utilTypes.isProxy(value) &&
+    utilTypes.isNativeError(value) &&
+    !!descriptor &&
+    !Object.prototype.hasOwnProperty.call(descriptor, 'value') &&
+    !!NATIVE_ERROR_STACK_DESCRIPTOR &&
+    descriptor.get === NATIVE_ERROR_STACK_DESCRIPTOR.get &&
+    descriptor.set === NATIVE_ERROR_STACK_DESCRIPTOR.set;
+}
+
+function readDataPropertyFromChain(target, key) {
+  let current = target;
+  for (let depth = 0; current !== null && depth < 32; depth += 1) {
+    if (utilTypes.isProxy(current)) return { status: 'PROXY_NOT_READ' };
+    const desc = Object.getOwnPropertyDescriptor(current, key);
+    if (desc !== undefined) {
+      if (Object.prototype.hasOwnProperty.call(desc, 'value')) {
+        return { status: 'VALUE', value: desc.value, own: depth === 0 };
+      }
+      return { status: 'ACCESSOR', own: depth === 0 };
+    }
+    current = Object.getPrototypeOf(current);
+  }
+  return { status: 'MISSING' };
+}
+
+function safePrimitiveString(value, fallback) {
+  const kind = typeof value;
+  if (kind === 'string') return value;
+  if (value === null || kind === 'undefined' || kind === 'number' ||
+      kind === 'boolean' || kind === 'bigint') {
+    return String(value);
+  }
+  return fallback;
+}
+
 export function createEvidenceTools(cua) {
   function describeError(error) {
+    const objectLike = error !== null &&
+      (typeof error === 'object' || typeof error === 'function');
+    if (!objectLike) {
+      const fullMessage = safePrimitiveString(error, '[SYMBOL_ERROR]');
+      const { cua_reason, cua_server_code } = classifyCuaError('UNKNOWN', undefined, fullMessage);
+      return {
+        name: 'UNKNOWN',
+        code: 'UNKNOWN',
+        message: fullMessage.slice(0, 500),
+        cua_reason,
+        cua_server_code,
+      };
+    }
+    if (utilTypes.isProxy(error)) {
+      return {
+        name: 'UNKNOWN',
+        code: 'UNKNOWN',
+        message: '[PROXY_ERROR_NOT_INSPECTED]',
+        cua_reason: 'UNKNOWN',
+        cua_server_code: null,
+      };
+    }
+    let name = 'UNKNOWN';
+    let rawCode;
+    let fullMessage = '[ERROR_MESSAGE_MISSING]';
+    try {
+      const nameProp = readDataPropertyFromChain(error, 'name');
+      if (nameProp.status === 'VALUE' && typeof nameProp.value === 'string') {
+        name = nameProp.value;
+      }
+      const codeProp = readDataPropertyFromChain(error, 'code');
+      if (codeProp.status === 'VALUE') rawCode = codeProp.value;
+      const msgProp = readDataPropertyFromChain(error, 'message');
+      if (msgProp.status === 'VALUE') {
+        fullMessage = safePrimitiveString(msgProp.value, '[NON_STRING_ERROR_MESSAGE]');
+      } else if (msgProp.status === 'ACCESSOR' || msgProp.status === 'PROXY_NOT_READ') {
+        fullMessage = '[ACCESSOR_NOT_CAPTURED]';
+      }
+    } catch (readErr) {
+      fullMessage = '[ERROR_MESSAGE_READ_FAILED]';
+    }
+    const code = typeof rawCode === 'string' ||
+      (typeof rawCode === 'number' && Number.isFinite(rawCode)) ||
+      typeof rawCode === 'boolean'
+      ? rawCode : 'UNKNOWN';
+    const { cua_reason, cua_server_code } = classifyCuaError(name, rawCode, fullMessage);
     return {
-      name: error && typeof error.name === 'string' ? error.name : 'UNKNOWN',
-      code: error && typeof error.code === 'string' ? error.code : 'UNKNOWN',
-      message: String(error && error.message ? error.message : error).slice(0, 500),
+      name,
+      code,
+      message: fullMessage.slice(0, 500),
+      cua_reason,
+      cua_server_code,
     };
   }
 
@@ -205,7 +335,8 @@ export function createEvidenceTools(cua) {
       blockers.push('CAPTURE:FAILED');
     } else {
       setStage('CAPTURE', 'OK');
-      if (capture.regions !== undefined && capture.regions !== null) {
+      if ((capture.regions !== undefined && capture.regions !== null) ||
+          (capture.screenshots !== undefined && capture.screenshots !== null)) {
         setStage('CAPTURE_SHAPE', 'UNSUPPORTED_REGIONS');
         blockers.push('CAPTURE_SHAPE:UNSUPPORTED_REGIONS');
       } else {
@@ -331,47 +462,98 @@ export function createEvidenceTools(cua) {
     let fieldsComplete = true;
     let ownNames = [];
     const fieldGaps = [];
+    const pushGap = gap => {
+      if (!fieldGaps.includes(gap)) fieldGaps.push(gap);
+    };
+    if (objectLike && utilTypes.isProxy(value)) {
+      return {
+        name: 'UNKNOWN',
+        message: '[PROXY_ERROR_NOT_INSPECTED]',
+        code: null,
+        own_fields: ownFields,
+        fields_complete: false,
+        field_gaps: ['PROXY_ERROR_NOT_INSPECTED'],
+      };
+    }
     try {
       ownNames = Object.getOwnPropertyNames(value);
     } catch (captureError) {
       fieldsComplete = false;
-      fieldGaps.push('STRING_OWN_KEYS_CAPTURE_FAILED');
+      pushGap('STRING_OWN_KEYS_CAPTURE_FAILED');
     }
     try {
       const ownSymbols = Object.getOwnPropertySymbols(value);
       if (ownSymbols.length > 0) {
         fieldsComplete = false;
-        fieldGaps.push('SYMBOL_KEYED_OWN_FIELDS_UNCAPTURED:' + ownSymbols.length);
+        pushGap('SYMBOL_KEYED_OWN_FIELDS_UNCAPTURED:' + ownSymbols.length);
       }
     } catch (captureError) {
       fieldsComplete = false;
-      fieldGaps.push('SYMBOL_OWN_KEYS_CAPTURE_FAILED');
+      pushGap('SYMBOL_OWN_KEYS_CAPTURE_FAILED');
     }
     for (const key of ownNames) {
       try {
         const descriptor = Object.getOwnPropertyDescriptor(value, key);
         if (descriptor && Object.prototype.hasOwnProperty.call(descriptor, 'value')) {
           ownFields[key] = descriptor.value;
+        } else if (isNativeErrorStackAccessor(value, key, descriptor)) {
+          ownFields[key] = '[NATIVE_ERROR_STACK_OMITTED]';
         } else {
           fieldsComplete = false;
           ownFields[key] = '[ACCESSOR_NOT_CAPTURED]';
+          pushGap('ACCESSOR_OWN_FIELD_UNCAPTURED:' + key);
         }
       } catch (captureError) {
         fieldsComplete = false;
         ownFields[key] = '[FIELD_CAPTURE_FAILED]';
+        pushGap('OWN_FIELD_CAPTURE_FAILED:' + key);
       }
     }
     let name = 'UNKNOWN';
-    let message;
+    let message = objectLike
+      ? '[ERROR_MESSAGE_MISSING]'
+      : safePrimitiveString(error, '[SYMBOL_ERROR]');
     let code = null;
-    try {
-      if (typeof value.name === 'string') name = value.name;
-      if (typeof value.message === 'string') message = value.message;
-      else message = String(error);
-      if (value.code !== undefined) code = value.code;
-    } catch (captureError) {
-      fieldsComplete = false;
-      message = '[ERROR_MESSAGE_READ_FAILED]';
+    if (objectLike) {
+      try {
+        const nameProp = readDataPropertyFromChain(value, 'name');
+        if (nameProp.status === 'VALUE' && typeof nameProp.value === 'string') {
+          name = nameProp.value;
+        } else if (nameProp.status === 'ACCESSOR') {
+          fieldsComplete = false;
+          if (!nameProp.own) pushGap('PROTOTYPE_ACCESSOR_UNCAPTURED:name');
+        } else if (nameProp.status === 'PROXY_NOT_READ') {
+          fieldsComplete = false;
+          pushGap('PROTOTYPE_PROXY_NOT_READ:name');
+        }
+
+        const msgProp = readDataPropertyFromChain(value, 'message');
+        if (msgProp.status === 'VALUE') {
+          message = safePrimitiveString(msgProp.value, '[NON_STRING_ERROR_MESSAGE]');
+        } else if (msgProp.status === 'ACCESSOR') {
+          fieldsComplete = false;
+          message = '[ACCESSOR_NOT_CAPTURED]';
+          if (!msgProp.own) pushGap('PROTOTYPE_ACCESSOR_UNCAPTURED:message');
+        } else if (msgProp.status === 'PROXY_NOT_READ') {
+          fieldsComplete = false;
+          message = '[PROXY_ERROR_NOT_INSPECTED]';
+          pushGap('PROTOTYPE_PROXY_NOT_READ:message');
+        }
+
+        const codeProp = readDataPropertyFromChain(value, 'code');
+        if (codeProp.status === 'VALUE' && codeProp.value !== undefined) {
+          code = codeProp.value;
+        } else if (codeProp.status === 'ACCESSOR') {
+          fieldsComplete = false;
+          if (!codeProp.own) pushGap('PROTOTYPE_ACCESSOR_UNCAPTURED:code');
+        } else if (codeProp.status === 'PROXY_NOT_READ') {
+          fieldsComplete = false;
+          pushGap('PROTOTYPE_PROXY_NOT_READ:code');
+        }
+      } catch (captureError) {
+        fieldsComplete = false;
+        message = '[ERROR_MESSAGE_READ_FAILED]';
+      }
     }
     return { name, message, code, own_fields: ownFields,
              fields_complete: fieldsComplete, field_gaps: fieldGaps };
@@ -379,11 +561,15 @@ export function createEvidenceTools(cua) {
 
   function inputErrorSummary(snapshot) {
     const code = snapshot.code;
+    const { cua_reason, cua_server_code } = classifyCuaError(
+      snapshot.name, code, snapshot.message);
     return {
       name: snapshot.name,
       message: snapshot.message,
       code: code === null || ['string', 'number', 'boolean'].includes(typeof code)
         ? code : '[NON_SCALAR_CODE]',
+      cua_reason,
+      cua_server_code,
       own_field_names: Object.keys(snapshot.own_fields || {}),
       fields_complete: snapshot.fields_complete,
       field_gaps: snapshot.field_gaps || [],
@@ -1087,4 +1273,521 @@ export function createEvidenceTools(cua) {
     snapshotJsonValue,
     writeExclusive,
   };
+}
+
+export function createRevealCapture(evidenceTools) {
+  if (!evidenceTools ||
+      typeof evidenceTools.persistSingleInput !== 'function' ||
+      typeof evidenceTools.persistObservation !== 'function' ||
+      typeof evidenceTools.describeError !== 'function') {
+    throw new Error(
+      'CUA_EVIDENCE_TOOLS_NOT_LOADED: first run the cua-evidence-tools ' +
+      'loader in this CUA Node runtime and pass evidenceTools to ' +
+      'createRevealCapture(evidenceTools)'
+    );
+  }
+  return async function persistRevealWithDirectAfter({
+    taskDir, inputDir, observationDir, operationId, observationId, request, app,
+  }) {
+    const hostCalls = {
+      input_call_sequence: 1,
+      capture_call_sequence: 'NOT_RUN',
+      input_call_started_at: 'UNKNOWN',
+      input_call_returned_at: 'UNKNOWN',
+      capture_call_started_at: 'UNKNOWN',
+      capture_call_returned_at: 'UNKNOWN',
+      clock_source: 'HOST_JS_DATE',
+      precision: 'CALL_BOUNDARY_ONLY',
+      os_event_time: 'UNKNOWN',
+      ax_observed_at: 'UNKNOWN',
+      screenshot_observed_at: 'UNKNOWN',
+    };
+    let afterCapture = null;
+    let afterCaptureError = null;
+    const hostNow = () => new Date().toISOString();
+    const inputReceipt = await evidenceTools.persistSingleInput({
+      taskDir,
+      inputDir,
+      operationId,
+      request,
+      invoke: async savedRequest => {
+        hostCalls.input_call_started_at = hostNow();
+        let inputReturn;
+        try {
+          inputReturn = await app.click(savedRequest.prepared_target);
+        } finally {
+          hostCalls.input_call_returned_at = hostNow();
+        }
+        hostCalls.capture_call_sequence = 2;
+        hostCalls.capture_call_started_at = hostNow();
+        try {
+          afterCapture = await app.getAXStateAndScreenshot({
+            emit: false,
+            disableDiffing: true,
+          });
+        } catch (error) {
+          afterCaptureError = evidenceTools.describeError(error);
+        } finally {
+          hostCalls.capture_call_returned_at = hostNow();
+        }
+        return inputReturn;
+      },
+    });
+    const inputPersisted = inputReceipt.status === 'INVOKED' &&
+      inputReceipt.request.readback === 'MATCH' &&
+      inputReceipt.raw_return.readback === 'MATCH' &&
+      inputReceipt.raw_return.complete === true &&
+      inputReceipt.diagnostic.complete === true &&
+      !(inputReceipt.blockers || []).length;
+    let afterObservation = null;
+    if (hostCalls.capture_call_sequence === 2) {
+      afterObservation = await evidenceTools.persistObservation({
+        taskDir,
+        observationDir,
+        observationId,
+        ...(afterCaptureError
+          ? { captureError: afterCaptureError }
+          : { capture: afterCapture }),
+        hostCalls,
+      });
+    }
+    const failClosed = !(inputPersisted &&
+      inputReceipt.raw_return.kind !== 'ERROR' &&
+      afterCaptureError === null &&
+      afterObservation !== null &&
+      afterObservation.ready_for_bind === true);
+    return { inputReceipt, afterObservation, hostCalls, fail_closed: failClosed };
+  };
+}
+
+export function createNotesIntentDispatch(evidenceTools, revealCapture) {
+  if (!evidenceTools ||
+      typeof evidenceTools.groundedWindowBlockers !== 'function' ||
+      typeof evidenceTools.groundedCoordinateBlockers !== 'function' ||
+      typeof evidenceTools.groundedGeometryBlockers !== 'function' ||
+      typeof evidenceTools.snapshotJsonValue !== 'function' ||
+      typeof evidenceTools.persistGroundedDownloadClick !== 'function' ||
+      typeof evidenceTools.describeError !== 'function') {
+    throw new Error(
+      'CUA_EVIDENCE_TOOLS_NOT_LOADED: first run the cua-evidence-tools ' +
+      'loader in this CUA Node runtime and pass evidenceTools to ' +
+      'createNotesIntentDispatch(evidenceTools)'
+    );
+  }
+  if (revealCapture !== undefined && typeof revealCapture !== 'function') {
+    throw new TypeError('REVEAL_CAPTURE_FUNCTION_REQUIRED');
+  }
+  const persistRevealWithDirectAfter = revealCapture !== undefined
+    ? revealCapture : createRevealCapture(evidenceTools);
+
+  const stop = (reason, detail = {}) => ({
+    status: 'STOP', reason, blockers: detail.blockers || [reason], ...detail,
+  });
+  const ready = detail => ({
+    status: 'READY', reason: null, blockers: [], ...detail,
+  });
+  const isObject = value => value !== null && typeof value === 'object' &&
+    !Array.isArray(value);
+  const isId = value => typeof value === 'string' &&
+    /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value);
+  const isKnownString = value => typeof value === 'string' &&
+    value.trim().length > 0 && !['UNKNOWN', 'NONE'].includes(value.trim());
+  const isReferenceToken = value => isKnownString(value) ||
+    (isFileRef(value) && isKnownString(value.path));
+  const isEventRef = value => isObject(value) &&
+    Object.keys(value).sort().join(',') === 'event_sha256,sequence' &&
+    Number.isSafeInteger(value.sequence) && value.sequence >= 1 &&
+    typeof value.event_sha256 === 'string' &&
+    /^[0-9a-f]{64}$/.test(value.event_sha256);
+  const sameEventRef = (left, right) => isEventRef(left) && isEventRef(right) &&
+    left.sequence === right.sequence &&
+    left.event_sha256 === right.event_sha256;
+  const isFileRef = value => isObject(value) &&
+    typeof value.path === 'string' && value.path.length > 0 &&
+    value.path !== 'UNKNOWN' &&
+    Number.isSafeInteger(value.bytes) && value.bytes > 0 &&
+    typeof value.sha256 === 'string' && /^[0-9a-f]{64}$/.test(value.sha256);
+  const fileRef = value => isFileRef(value)
+    ? { path: value.path, bytes: value.bytes, sha256: value.sha256 } : null;
+  const sameFileRef = (left, right) => isFileRef(left) && isFileRef(right) &&
+    left.path === right.path && left.bytes === right.bytes &&
+    left.sha256 === right.sha256;
+  const sameReferenceToken = (left, right) => left === right ||
+    sameFileRef(left, right);
+  const samePriorCandidateRefs = (left, right) => left === right ||
+    (Array.isArray(left) && Array.isArray(right) &&
+     left.length === right.length &&
+     left.every((item, index) => sameReferenceToken(item, right[index])));
+  const copyReferenceToken = value => isFileRef(value) ? fileRef(value) : value;
+  const matchesObservationAsset = (value, assets) => {
+    const ref = fileRef(value);
+    return !!ref && (sameFileRef(ref, assets.screenshot) ||
+      sameFileRef(ref, assets.ax));
+  };
+  const appendBlockers = (blockers, checks) => {
+    for (const [code, invalid] of checks) {
+      if (invalid && !blockers.includes(code)) blockers.push(code);
+    }
+    return blockers;
+  };
+  const sameWindowBinding = (left, right) => isObject(left) && isObject(right) &&
+    left.app_bundle_id === right.app_bundle_id && left.window_id === right.window_id;
+
+  function checkIntent(options) {
+    if (!isObject(options) || !isObject(options.intent) ||
+        !isId(options.intent.attempt_id)) {
+      return stop('INTENT_READBACK_INVALID');
+    }
+    if (options.intent.status !== 'UNKNOWN' ||
+        options.intent.dispatch_authorized !== false) {
+      return stop('INTENT_NOT_DISPATCHABLE');
+    }
+    if (!isEventRef(options.intentEventRef)) {
+      return stop('INTENT_EVENT_REF_INVALID');
+    }
+    if (!isObject(options.request) ||
+        options.request.attempt_id !== options.intent.attempt_id) {
+      return stop('INTENT_ATTEMPT_MISMATCH');
+    }
+    if (!sameEventRef(options.request.intent_event_ref,
+                      options.intentEventRef)) {
+      return stop('INTENT_EVENT_REF_MISMATCH');
+    }
+    return ready({
+      attempt_id: options.intent.attempt_id,
+      intent_event_ref: { sequence: options.intentEventRef.sequence,
+                          event_sha256: options.intentEventRef.event_sha256 },
+    });
+  }
+
+  function revealOrdinalBlocker(request) {
+    const ordinal = request.candidate_ordinal;
+    const budgetMismatch = ordinal === 1
+      ? request.budget_before !== 0 || request.budget_after !== 1 ||
+        request.prior_candidate_refs !== 'NONE'
+      : ordinal === 2 && (request.budget_before !== 1 ||
+        request.budget_after !== 2 || !Array.isArray(request.prior_candidate_refs) ||
+        request.prior_candidate_refs.length === 0 ||
+        !Array.from(request.prior_candidate_refs).every(isReferenceToken));
+    if (budgetMismatch) return 'REVEAL_ORDINAL_BUDGET_MISMATCH';
+    return ordinal === 1 || ordinal === 2 ? null : 'REVEAL_ORDINAL_INVALID';
+  }
+
+  function checkReveal(options) {
+    const gate = checkIntent(options);
+    if (gate.status !== 'READY') return gate;
+    const request = options.request;
+    if (request.input_phase !== 'NAVIGATION') {
+      return stop('REVEAL_PHASE_INVALID');
+    }
+    if (request.navigation_kind !== 'selected-filmstrip-safe-edge') {
+      return stop('REVEAL_KIND_UNSUPPORTED');
+    }
+    const ordinalBlocker = revealOrdinalBlocker(request);
+    if (ordinalBlocker) return stop(ordinalBlocker);
+    return ready({ ...gate, candidate_ordinal: request.candidate_ordinal });
+  }
+
+  function directReadinessBlockers(decision, assets) {
+    return appendBlockers([
+      ...evidenceTools.groundedCoordinateBlockers(decision),
+      ...evidenceTools.groundedGeometryBlockers(
+        decision.control_region, decision.candidate_point, decision.prepared_target),
+    ], [
+      ['DOWNLOAD_CONTROL_VISIBILITY_REQUIRED',
+       decision.control_visibility !== 'VISIBLE'],
+      ['DOWNLOAD_CONTROL_OWNER_REQUIRED', decision.control_owner !== 'MATCH'],
+      ['DOWNLOAD_CONTROL_NOT_ENABLED', decision.enabled_state !== 'ENABLED'],
+      ['DOWNLOAD_CONTROL_POSITION_SOURCE_MISMATCH',
+       !matchesObservationAsset(decision.position_source_ref, assets)],
+    ]);
+  }
+
+  function revealReadinessBlockers(decision, assets) {
+    const ordinalBlocker = revealOrdinalBlocker(decision);
+    return appendBlockers([
+      ...evidenceTools.groundedCoordinateBlockers(decision, 'REVEAL',
+        {requireGrounding: false, requirePointRelation: false}),
+      ...evidenceTools.groundedGeometryBlockers(
+        decision.safe_zone, decision.prepared_target, decision.prepared_target,
+        {missing: 'REVEAL_SAFE_ZONE_INVALID',
+         interior: 'REVEAL_TARGET_NOT_STRICT_INTERIOR', targetMismatch: null}),
+    ], [
+      ['REVEAL_KIND_UNSUPPORTED',
+       decision.navigation_kind !== 'selected-filmstrip-safe-edge'],
+      ['REVEAL_CANDIDATE_ID_REQUIRED',
+       !isId(decision.reveal_candidate_id) || !isKnownString(decision.reveal_candidate_id)],
+      ['REVEAL_SCOPE_REF_REQUIRED', !isReferenceToken(decision.reveal_scope_ref)],
+      ['REVEAL_SELECTION_REQUIRED', decision.selected_state_before !== 'SELECTED'],
+      ['REVEAL_SELECTED_MEDIA_REF_REQUIRED',
+       !isReferenceToken(decision.selected_media_ref)],
+      ['REVEAL_BEFORE_SCREENSHOT_MISMATCH',
+       !sameFileRef(fileRef(decision.before_screenshot_ref), assets.screenshot)],
+      ['REVEAL_BEFORE_AX_MISMATCH',
+       !sameFileRef(fileRef(decision.before_ax_ref), assets.ax)],
+      ['REVEAL_MAPPING_ID_REQUIRED', !isKnownString(decision.mapping_id)],
+      ['REVEAL_MAPPING_TIME_REQUIRED', !isKnownString(decision.mapping_valid_at)],
+      ['REVEAL_POSITION_SOURCE_MISMATCH',
+       !matchesObservationAsset(decision.position_source_ref, assets)],
+      ['REVEAL_SAFE_ZONE_REF_REQUIRED', !isReferenceToken(decision.safe_zone_ref)],
+      [ordinalBlocker, !!ordinalBlocker],
+      ['REVEAL_REARM_NEW_INFORMATION_REQUIRED',
+       decision.candidate_ordinal === 2 &&
+       (decision.rearm_new_information_conclusion !== 'PASS' ||
+        !isReferenceToken(decision.rearm_preconditions_ref) ||
+        !isReferenceToken(decision.rearm_new_information_ref))],
+    ]);
+  }
+
+  function checkDownloadReadiness(options) {
+    const input = isObject(options) ? options : {};
+    const app = isObject(input.app) ? input.app : null;
+    const assets = observationAssets(input.observation);
+    const blockers = [
+      ...(!app ? ['APP_HANDLE_REQUIRED'] : []),
+      ...(app && typeof app.click !== 'function' ? ['APP_CLICK_UNAVAILABLE'] : []),
+      ...(app && typeof app.getAXStateAndScreenshot !== 'function'
+        ? ['APP_CAPTURE_UNAVAILABLE'] : []),
+      ...evidenceTools.groundedWindowBlockers(input.windowBinding),
+      ...(!assets || !isId(input.observation.observation_id)
+        ? ['DOWNLOAD_OBSERVATION_INVALID'] : []),
+      ...(!isObject(input.decision) ? ['DOWNLOAD_DECISION_REQUIRED'] : []),
+      ...(!['DIRECT', 'REVEAL'].includes(input.branch)
+        ? ['DOWNLOAD_BRANCH_INVALID'] : []),
+    ];
+    if (blockers.length) {
+      return stop('DOWNLOAD_READINESS_BLOCKED', { blockers });
+    }
+    const branchBlockers = input.branch === 'DIRECT'
+      ? directReadinessBlockers(input.decision, assets)
+      : revealReadinessBlockers(input.decision, assets);
+    if (branchBlockers.length > 0) {
+      return stop('DOWNLOAD_READINESS_BLOCKED', { blockers: branchBlockers });
+    }
+    const base = {
+      branch: input.branch,
+      observation_id: input.observation.observation_id,
+      window_binding: {
+        app_bundle_id: input.windowBinding.app_bundle_id,
+        window_id: input.windowBinding.window_id,
+      },
+      before_observation: assets,
+    };
+    if (input.branch === 'DIRECT') return ready(base);
+    return ready({
+      ...base,
+      candidate_ordinal: input.decision.candidate_ordinal,
+      budget_before: input.decision.budget_before,
+      budget_after: input.decision.budget_after,
+      reveal_candidate_id: input.decision.reveal_candidate_id,
+      reveal_scope_ref: copyReferenceToken(input.decision.reveal_scope_ref),
+      prior_candidate_refs: Array.isArray(input.decision.prior_candidate_refs)
+        ? input.decision.prior_candidate_refs.map(copyReferenceToken)
+        : input.decision.prior_candidate_refs,
+    });
+  }
+
+  function checkPreIntentReveal(preIntentReveal) {
+    if (!isObject(preIntentReveal) ||
+        preIntentReveal.status !== 'READY' ||
+        preIntentReveal.branch !== 'REVEAL' ||
+        !Array.isArray(preIntentReveal.blockers) ||
+        preIntentReveal.blockers.length !== 0 ||
+        !isId(preIntentReveal.observation_id) ||
+        !isObject(preIntentReveal.before_observation) ||
+        !isFileRef(preIntentReveal.before_observation.screenshot) ||
+        !isFileRef(preIntentReveal.before_observation.ax) ||
+        evidenceTools.groundedWindowBlockers(preIntentReveal.window_binding).length) {
+      return null;
+    }
+    const ordinalBlocker = revealOrdinalBlocker(preIntentReveal);
+    if (ordinalBlocker ||
+        !isId(preIntentReveal.reveal_candidate_id) ||
+        !isReferenceToken(preIntentReveal.reveal_scope_ref)) return null;
+    return preIntentReveal;
+  }
+
+  function checkRevealBefore(options) {
+    const preIntentReveal = checkPreIntentReveal(options.preIntentReveal);
+    if (!preIntentReveal) return stop('REVEAL_PREFLIGHT_REQUIRED');
+    const beforeAssets = observationAssets(options.beforeObservation);
+    if (!beforeAssets || !isId(options.beforeObservation.observation_id)) {
+      return stop('REVEAL_BEFORE_OBSERVATION_INVALID');
+    }
+    // A reused path is stale even when its bytes changed; only new files prove
+    // that this observation belongs after the intent.
+    const reusedAsset = (fresh, prior) => isFileRef(fresh) && isFileRef(prior) &&
+      (fresh.path === prior.path || sameFileRef(fresh, prior));
+    const priorAssets = preIntentReveal.before_observation;
+    if (options.beforeObservation.observation_id === preIntentReveal.observation_id ||
+        reusedAsset(beforeAssets.screenshot, priorAssets.screenshot) ||
+        reusedAsset(beforeAssets.ax, priorAssets.ax)) {
+      return stop('REVEAL_BEFORE_OBSERVATION_NOT_FRESH');
+    }
+    const windowBlockers = evidenceTools.groundedWindowBlockers(options.windowBinding);
+    if (windowBlockers.length) {
+      return stop('REVEAL_WINDOW_BINDING_INVALID', { blockers: windowBlockers });
+    }
+    if (!sameWindowBinding(options.windowBinding, preIntentReveal.window_binding)) {
+      return stop('REVEAL_WINDOW_BINDING_CHANGED');
+    }
+    if (options.request.reveal_candidate_id !== preIntentReveal.reveal_candidate_id ||
+        !sameReferenceToken(options.request.reveal_scope_ref,
+                            preIntentReveal.reveal_scope_ref) ||
+        options.request.candidate_ordinal !== preIntentReveal.candidate_ordinal ||
+        options.request.budget_before !== preIntentReveal.budget_before ||
+        options.request.budget_after !== preIntentReveal.budget_after ||
+        !samePriorCandidateRefs(options.request.prior_candidate_refs,
+                                preIntentReveal.prior_candidate_refs)) {
+      return stop('REVEAL_REQUEST_DRIFT');
+    }
+    const fresh = checkDownloadReadiness({
+      app: options.app,
+      observation: options.beforeObservation,
+      windowBinding: options.windowBinding,
+      branch: 'REVEAL',
+      decision: options.request,
+    });
+    if (fresh.status !== 'READY') {
+      return stop('REVEAL_BEFORE_OBSERVATION_BLOCKED', {
+        blockers: fresh.blockers || ['REVEAL_BEFORE_OBSERVATION_BLOCKED'],
+      });
+    }
+    return fresh;
+  }
+
+  async function persistReveal(options) {
+    if (!isObject(options) || !isObject(options.request)) {
+      return stop('REVEAL_REQUEST_REQUIRED');
+    }
+    const requestSnapshot = evidenceTools.snapshotJsonValue(options.request);
+    if (!requestSnapshot.ok) {
+      return stop('REVEAL_REQUEST_SERIALIZATION_FAILED', {
+        error: requestSnapshot.error || {
+          name: 'TypeError',
+          message: requestSnapshot.code + (requestSnapshot.detail
+            ? ':' + requestSnapshot.detail : ''),
+        },
+      });
+    }
+    const request = requestSnapshot.value;
+    const gate = checkReveal({ ...options, request });
+    if (gate.status !== 'READY') return gate;
+    const validatedPreIntentReveal = checkPreIntentReveal(options.preIntentReveal);
+    const freshGate = checkRevealBefore({ ...options, request });
+    if (freshGate.status !== 'READY') return freshGate;
+    const candidateOrdinal = request.candidate_ordinal;
+    const preIntentObservationId = validatedPreIntentReveal.observation_id;
+    const beforeObservationId = options.beforeObservation.observation_id;
+    const operationId = 'notes-reveal-c2-' + gate.attempt_id;
+    try {
+      const run = await persistRevealWithDirectAfter({
+        taskDir: options.taskDir,
+        inputDir: options.inputDir,
+        observationDir: options.observationDir,
+        operationId,
+        observationId: operationId + '-after',
+        request,
+        app: options.app,
+      });
+      const invoked = run.fail_closed === false;
+      return {
+        ...gate,
+        ...freshGate,
+        status: invoked ? 'INVOKED' : 'STOP',
+        reason: invoked ? null : 'REVEAL_INPUT_OR_AFTER_INCOMPLETE',
+        blockers: invoked ? [] : ['REVEAL_INPUT_OR_AFTER_INCOMPLETE'],
+        operation_id: operationId,
+        candidate_ordinal: candidateOrdinal,
+        pre_intent_observation_id: preIntentObservationId,
+        before_observation_id: beforeObservationId,
+        run,
+        afterObservation: run.afterObservation,
+      };
+    } catch (error) {
+      return stop('REVEAL_WRAPPER_FAILED', {
+        operation_id: operationId,
+        error: evidenceTools.describeError(error),
+      });
+    }
+  }
+
+  function observationAssets(observation) {
+    if (!isObject(observation) || observation.ready_for_bind !== true ||
+        !isObject(observation.assets)) return null;
+    const screenshot = fileRef(observation.assets.screenshot);
+    const ax = fileRef(observation.assets.ax);
+    return screenshot && ax ? { screenshot, ax } : null;
+  }
+
+  function downloadSource(options, gate) {
+    const request = options.request;
+    if ((options.reveal === undefined) === (options.observation === undefined)) {
+      return stop(options.reveal === undefined
+        ? 'DOWNLOAD_OBSERVATION_REQUIRED' : 'DOWNLOAD_OBSERVATION_AMBIGUOUS');
+    }
+    let mode;
+    let assets;
+    if (options.reveal !== undefined) {
+      const reveal = options.reveal;
+      if (!isObject(reveal) || reveal.status !== 'INVOKED' ||
+          reveal.attempt_id !== gate.attempt_id ||
+          reveal.operation_id !== 'notes-reveal-c2-' + gate.attempt_id ||
+          !isObject(reveal.run) || reveal.run.fail_closed !== false) {
+        return stop('REVEAL_AFTER_NOT_DISPATCHABLE');
+      }
+      if (!sameWindowBinding(request.app_window_binding, reveal.window_binding)) {
+        return stop('DOWNLOAD_REVEAL_WINDOW_BINDING_MISMATCH');
+      }
+      assets = observationAssets(reveal.run.afterObservation);
+      mode = 'REVEAL_SAME_AFTER';
+    } else if (options.observation !== undefined) {
+      assets = observationAssets(options.observation);
+      mode = 'DIRECT_INTENT_OBSERVATION';
+    }
+    if (!assets) return stop('DOWNLOAD_OBSERVATION_INVALID');
+    if (!sameFileRef(request.source_observation, assets.screenshot) ||
+        !sameFileRef(request.mapping_evidence_ref, assets.ax)) {
+      return stop('DOWNLOAD_SOURCE_OBSERVATION_MISMATCH');
+    }
+    return ready({ source_mode: mode,
+                   source_observation: assets.screenshot });
+  }
+
+  async function persistDownload(options) {
+    const gate = checkIntent(options);
+    if (gate.status !== 'READY') return gate;
+    const source = downloadSource(options, gate);
+    if (source.status !== 'READY') return source;
+    const operationId = 'notes-download-' + gate.attempt_id;
+    try {
+      const receipt = await evidenceTools.persistGroundedDownloadClick({
+        taskDir: options.taskDir,
+        inputDir: options.inputDir,
+        operationId,
+        request: options.request,
+        source_observation_bytes: options.source_observation_bytes,
+        app: options.app,
+      });
+      const invoked = receipt.status === 'INVOKED';
+      return {
+        ...gate,
+        status: invoked ? 'INVOKED' : 'STOP',
+        reason: invoked ? null : 'DOWNLOAD_SLOT_OR_HELPER_BLOCKED',
+        blockers: invoked ? []
+          : (receipt.blockers || ['DOWNLOAD_SLOT_OR_HELPER_BLOCKED']),
+        operation_id: operationId,
+        source_mode: source.source_mode,
+        source_observation: source.source_observation,
+        receipt,
+      };
+    } catch (error) {
+      return stop('DOWNLOAD_WRAPPER_FAILED', {
+        operation_id: operationId,
+        error: evidenceTools.describeError(error),
+      });
+    }
+  }
+
+  return { checkDownloadReadiness, persistDownload, persistReveal };
 }
